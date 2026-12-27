@@ -1,0 +1,26 @@
+apiVersion: install.istio.io/v1alpha1
+kind: IstioOperator
+metadata:
+  name: dlt-mesh-sae1
+spec:
+  # Ambient profile: istiod + istio-cni + ztunnel (sidecarless).
+  profile: ambient
+  values:
+    pilot:
+      env:
+        # REQUIRED for ambient multicluster: without these, istiod discovers
+        # remote Services but drops their endpoints ("has no endpoints"), so
+        # cross-network routing/failover never engages. Beta in Istio 1.31.
+        AMBIENT_ENABLE_MULTI_NETWORK: "true"
+        AMBIENT_ENABLE_BAGGAGE: "true"
+    global:
+      # Shared mesh identity across both regional clusters.
+      meshID: dlt-mesh
+      multiCluster:
+        clusterName: dlt-mesh-sae1
+      # Each region is its own network (multi-network is required for
+      # ambient multicluster — single-network is untested/unsupported).
+      network: network-sae1
+    cni:
+      ambient:
+        dnsCapture: true

@@ -1,0 +1,55 @@
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: dlt-mesh-use1
+  region: us-east-1
+  version: "1.33"
+  tags:
+    project: eks-federated-mesh
+    demo: "true"
+
+iam:
+  withOIDC: true
+
+vpc:
+  # Public AND private API endpoint. The nodes of this cluster reach the API
+  # through the private endpoint (inside the VPC), so they do not depend on the
+  # public allowlist. The public endpoint is only for your workstation and the
+  # peer cluster's rotator (through the peer's NAT gateway).
+  # scripts/02c-restrict-api-endpoints.sh (a required step) then limits the
+  # public endpoint to your IP and the peer's NAT IPs.
+  clusterEndpoints:
+    publicAccess: true
+    privateAccess: true
+  cidr: "10.10.0.0/16"
+
+managedNodeGroups:
+  - name: ng-ambient
+    # Sized for the full retail-store stack (5 services + in-cluster datastores)
+    # plus Istio ambient, Kiali and Prometheus.
+    instanceType: t3.large
+    # Place nodes in the private subnets (egress via NAT). EKS managed
+    # nodegroups do NOT auto-assign public IPs, so a node in a public subnet has
+    # no route out (IGW needs a public IP) and fails to join. Private subnets
+    # reach the EKS API through the private endpoint and ECR / SSM through the
+    # NAT gateway.
+    privateNetworking: true
+    desiredCapacity: 3
+    minSize: 2
+    maxSize: 4
+    volumeSize: 40
+    volumeEncrypted: true
+    tags:
+      project: eks-federated-mesh
+
+cloudWatch:
+  clusterLogging:
+    # Control plane audit and authenticator logs in CloudWatch Logs (billed).
+    enableTypes: ["audit", "authenticator"]
+
+addons:
+  - name: vpc-cni
+  - name: coredns
+  - name: kube-proxy
+  - name: aws-ebs-csi-driver

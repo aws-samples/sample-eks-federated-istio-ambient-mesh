@@ -1,0 +1,21 @@
+# Namespace for the demo workload, enrolled into the ambient data plane.
+#
+# The workload itself is the AWS retail-store-sample-app, applied by
+# 04-deploy-app.sh from a pinned upstream release (see $RETAIL_MANIFEST in
+# scripts/lib.sh) into this namespace. That release deploys:
+#   ui (Java)  ->  catalog (Go/MySQL), carts (Java/DynamoDB-local),
+#                  orders (Java/Postgres+RabbitMQ), checkout (Node/Redis)
+# with all datastores running in-cluster.
+#
+# The `catalog` Service is then labelled `istio.io/global: "true"` (by the
+# deploy script) so the ambient mesh treats it as one logical service spanning
+# us-east-1 + sa-east-1: the ui prefers its local catalog and fails over across
+# the east-west gateway to the remote region's catalog when the local endpoints
+# drain. That failover is what the kpi-*.csv artifacts capture under load.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+  labels:
+    # Enrol the whole namespace into the ambient data plane (ztunnel).
+    istio.io/dataplane-mode: ambient

@@ -1,0 +1,236 @@
+{
+  "title": "Federated Istio ambient mesh on Amazon EKS",
+  "subtitle": "us-east-1 ⇄ sa-east-1 · cross-Region failover of the global catalog",
+  "region": "us-east-1",
+  "direction": "LR",
+  "services": [
+    {
+      "id": "dlt",
+      "service": "Distributed Load Testing on AWS",
+      "label": "Load test (k6)",
+      "role": "Distributed Load Testing on AWS runs k6 browsing profiles against the us-east-1 storefront. Its NAT egress IP is allowlisted on the ingress load balancer.",
+      "category": "management",
+      "external": true
+    },
+    {
+      "id": "lb1",
+      "service": "Elastic Load Balancing",
+      "label": "Ingress LB (allowlist)",
+      "role": "Gateway API ingress. loadBalancerSourceRanges comes from the ingress-options ConfigMap, created before the Gateway so the LB is never open.",
+      "category": "networking",
+      "parentId": "r1"
+    },
+    {
+      "id": "ui1",
+      "service": "ui",
+      "label": "ui",
+      "role": "Retail store storefront (retail-store-sample-app v1.6.2).",
+      "category": "compute",
+      "parentId": "ns1"
+    },
+    {
+      "id": "wp1",
+      "service": "demo-waypoint",
+      "label": "waypoint",
+      "role": "Ambient L7 waypoint, same name in both clusters (required for multicluster L7).",
+      "category": "networking",
+      "parentId": "ns1"
+    },
+    {
+      "id": "cat1",
+      "service": "catalog",
+      "label": "catalog (global)",
+      "role": "istio.io/global=true: endpoints from both clusters form one Service. The failover drill scales it to 0.",
+      "category": "compute",
+      "parentId": "ns1"
+    },
+    {
+      "id": "istiod1",
+      "service": "istiod",
+      "label": "istiod",
+      "role": "Primary control plane (AMBIENT_ENABLE_MULTI_NETWORK, AMBIENT_ENABLE_BAGGAGE). Watches the peer API with a 12 h token.",
+      "category": "management",
+      "parentId": "sys1"
+    },
+    {
+      "id": "rot1",
+      "service": "remote-secret-rotator",
+      "label": "token rotator (3 h)",
+      "role": "EKS Pod Identity role with no IAM permissions; mapped on the peer to fedmesh:token-minter, which can only create tokens for istio-reader-service-account.",
+      "category": "security",
+      "parentId": "sys1"
+    },
+    {
+      "id": "api1",
+      "service": "Amazon Elastic Kubernetes Service",
+      "label": "EKS API (private + allowlist)",
+      "role": "Private endpoint for nodes; public endpoint only for the admin /32 and the peer NAT IP.",
+      "category": "compute",
+      "parentId": "r1"
+    },
+    {
+      "id": "ew2",
+      "service": "East-west gateway",
+      "label": "east-west gateway HBONE 15008",
+      "role": "Gateway class istio-east-west, ISTIO_MUTUAL only; its LB accepts only the us-east-1 NAT IP.",
+      "category": "networking",
+      "parentId": "sys2"
+    },
+    {
+      "id": "istiod2",
+      "service": "istiod",
+      "label": "istiod",
+      "role": "Primary control plane for network-sae1.",
+      "category": "management",
+      "parentId": "sys2"
+    },
+    {
+      "id": "rot2",
+      "service": "remote-secret-rotator",
+      "label": "token rotator (3 h)",
+      "role": "Refreshes the sa-east-1 remote secret that points at us-east-1.",
+      "category": "security",
+      "parentId": "sys2"
+    },
+    {
+      "id": "cat2",
+      "service": "catalog",
+      "label": "catalog (global)",
+      "role": "Serves us-east-1 calls while the local catalog there is drained.",
+      "category": "compute",
+      "parentId": "ns2"
+    },
+    {
+      "id": "api2",
+      "service": "Amazon Elastic Kubernetes Service",
+      "label": "EKS API (private + allowlist)",
+      "role": "Public endpoint only for the admin /32 and the us-east-1 NAT IP.",
+      "category": "compute",
+      "parentId": "r2"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e-load",
+      "source": "dlt",
+      "target": "lb1",
+      "type": "network",
+      "label": "HTTP"
+    },
+    {
+      "id": "e-lb-ui",
+      "source": "lb1",
+      "target": "ui1",
+      "type": "network"
+    },
+    {
+      "id": "e-ui-wp",
+      "source": "ui1",
+      "target": "wp1",
+      "type": "network"
+    },
+    {
+      "id": "e-wp-cat",
+      "source": "wp1",
+      "target": "cat1",
+      "type": "network",
+      "label": "local"
+    },
+    {
+      "id": "e-wp-ew",
+      "source": "wp1",
+      "target": "ew2",
+      "type": "network",
+      "label": "HBONE mTLS"
+    },
+    {
+      "id": "e-ew-cat",
+      "source": "ew2",
+      "target": "cat2",
+      "type": "network",
+      "label": "failover"
+    },
+    {
+      "id": "e-disc1",
+      "source": "istiod1",
+      "target": "api2",
+      "type": "data",
+      "label": "watch"
+    },
+    {
+      "id": "e-disc2",
+      "source": "istiod2",
+      "target": "api1",
+      "type": "data",
+      "label": "watch"
+    },
+    {
+      "id": "e-rot1",
+      "source": "rot1",
+      "target": "api2",
+      "type": "iam",
+      "label": "TokenRequest"
+    },
+    {
+      "id": "e-rot2",
+      "source": "rot2",
+      "target": "api1",
+      "type": "iam",
+      "label": "TokenRequest"
+    }
+  ],
+  "groups": [
+    {
+      "id": "r1",
+      "label": "us-east-1 (primary) · network-use1",
+      "variant": "region"
+    },
+    {
+      "id": "eks1",
+      "label": "EKS dlt-mesh-use1",
+      "parent": "r1",
+      "variant": "group",
+      "icon": "Arch_Amazon-Elastic-Kubernetes-Service_48.png"
+    },
+    {
+      "id": "ns1",
+      "label": "demo (ambient)",
+      "parent": "eks1",
+      "variant": "group",
+      "icon": "none"
+    },
+    {
+      "id": "sys1",
+      "label": "istio-system",
+      "parent": "eks1",
+      "variant": "group",
+      "icon": "none"
+    },
+    {
+      "id": "r2",
+      "label": "sa-east-1 · network-sae1",
+      "variant": "region"
+    },
+    {
+      "id": "eks2",
+      "label": "EKS dlt-mesh-sae1",
+      "parent": "r2",
+      "variant": "group",
+      "icon": "Arch_Amazon-Elastic-Kubernetes-Service_48.png"
+    },
+    {
+      "id": "sys2",
+      "label": "istio-system",
+      "parent": "eks2",
+      "variant": "group",
+      "icon": "none"
+    },
+    {
+      "id": "ns2",
+      "label": "demo (ambient)",
+      "parent": "eks2",
+      "variant": "group",
+      "icon": "none"
+    }
+  ]
+}

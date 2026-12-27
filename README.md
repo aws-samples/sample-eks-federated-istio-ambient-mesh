@@ -1,223 +1,259 @@
-# Load-testing a federated Istio ambient mesh across two AWS Regions
+# Cross-Region failover with a federated Istio ambient mesh on Amazon EKS
 
-This project builds a **multi-Region, federated service mesh** on Amazon EKS
-using **Istio in ambient mode** (sidecarless) and drives it with
-**Distributed Load Testing on AWS (DLT)**.
+Two Amazon EKS clusters, one in **us-east-1** and one in **sa-east-1**, run
+**Istio in ambient mode** (no sidecars) and are federated into one mesh
+(multi-primary, multi-network). The demo app's `catalog` Service is marked
+global, so when the local `catalog` goes away, the storefront keeps working by
+calling the copy in the other Region. **Distributed Load Testing on AWS**
+measures what users see while that happens.
 
-The story it tells end to end:
+One command, `./fedmesh`, builds, checks, drills and deletes the whole lab. A
+terminal UI drives the same commands.
 
-1. Two EKS clusters — one in **us-east-1**, one in **sa-east-1** — each running
-   Istio ambient (ztunnel + waypoints, no sidecars).
-2. The two meshes are **federated** (multi-primary, multi-network) behind a
-   shared root CA, so a Service marked global is one logical service spanning
-   both Regions with **locality-aware routing and cross-Region failover**.
-3. The workload is the **AWS retail-store-sample-app** (ui, catalog, carts,
-   orders, checkout + in-cluster datastores). Its `catalog` service is marked
-   global, so the storefront transparently uses the local catalog and fails
-   over to the other Region's catalog when the local one drains.
-4. DLT load-tests the storefront through each Region's ingress with three
-   browsing profiles (home, catalog browse, shopper journey).
-5. The k6 `kpi-*.csv` artifacts capture the mesh's behaviour under load —
-   including the latency jump when the local catalog drains and traffic fails
-   over to the other Region — ready to chart with any visualization tool.
+![fedmesh TUI during a failover drill](docs/tui-failover.png)
 
 > [!IMPORTANT]
-> This is sample code for demonstration and learning purposes only. It is **not
-> production-ready**: it uses public (allowlisted) cluster endpoints, an HTTP
-> storefront without TLS, an offline demo root CA
-> and in-cluster datastores. Review and harden it (security, availability,
-> cost) against your own requirements before using any part of it in a
-> production environment.
+> This is sample code for demonstration and learning. It is **not
+> production-ready**: it uses allowlisted public EKS endpoints, an HTTP
+> storefront without TLS, an offline demo root CA and in-cluster datastores.
+> Review and harden it for your own security, availability and cost
+> requirements before you reuse any part of it.
+>
+> Istio lists ambient multi-network multicluster as **beta** in Istio 1.31.
+> See [Known limitations](#known-limitations).
 
-> Istio upstream lists ambient multi-network multicluster as **beta** in
-> Istio 1.31. Expect a few rough edges (see *Known limitations*).
+## Contents
+
+- [Architecture](#architecture)
+- [Prerequisites](#prerequisites)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [Failover drill](#failover-drill)
+- [Load test with Distributed Load Testing on AWS](#load-test-with-distributed-load-testing-on-aws)
+- [Security model](#security-model)
+- [Cost and cleanup](#cost-and-cleanup)
+- [Troubleshooting](#troubleshooting)
+- [Known limitations](#known-limitations)
+- [Repository layout](#repository-layout)
+- [Third-party software and trademarks](#third-party-software-and-trademarks)
 
 ## Architecture
 
-```
-                         Distributed Load Testing on AWS (k6)
-                                    │
-                 ┌──────────────────┴──────────────────┐
-                 ▼                                      ▼
-        us-east-1 ingress LB                   sa-east-1 ingress LB 
-                 │                                      │
-     ┌───────────┴────────────┐            ┌────────────┴───────────┐
-     │  EKS: dlt-mesh-use1     │  east-west │   EKS: dlt-mesh-sae1   │
-     │  Istio ambient          │◀──mTLS───▶ │   Istio ambient        │
-     │  network-use1           │  gateway   │   network-sae1         │
-     │  retail-store: ui →     │            │  retail-store: ui →    │
-     │   catalog(GLOBAL)/carts │            │   catalog(GLOBAL)/carts│
-     │   /orders/checkout      │            │   /orders/checkout     │
-     └─────────────────────────┘            └────────────────────────┘
-                 └───────── shared root CA (mesh: dlt-mesh) ──────────┘
-```
+![Architecture: two EKS clusters federated through HBONE east-west gateways](docs/architecture.png)
+
+Open [`docs/architecture.html`](docs/architecture.html) in a browser for the
+interactive version with a step-by-step walkthrough.
+
+| Path | What happens |
+|---|---|
+| **Request** | The ingress load balancer sends traffic to `ui`. `ui` calls `catalog` through the ambient waypoint `demo-waypoint`. |
+| **Global service** | `catalog` has the label `istio.io/global=true`, so its endpoints in both clusters form one Service. The waypoint sends each call to a local or a remote endpoint. |
+| **Cross-Region hop** | A remote call leaves through HBONE (port 15008, mesh mTLS) to the peer's east-west gateway (`gatewayClassName: istio-east-west`). |
+| **Discovery** | Each istiod watches the peer EKS API through a remote secret that holds a 12-hour token. |
+| **Rotation** | A CronJob in each cluster mints a new token every 3 hours, using an IAM role that has no IAM permissions (see [Security model](#security-model)). |
+| **Trust** | One offline demo root CA signs an intermediate for each cluster, so workloads in both clusters trust each other. |
+
+Three settings make ambient cross-network failover work. They are in
+`manifests/istio-*.yaml` and `lib/mesh.sh`:
+
+1. istiod `AMBIENT_ENABLE_MULTI_NETWORK=true` and `AMBIENT_ENABLE_BAGGAGE=true`.
+2. An **ambient** east-west gateway on HBONE port 15008 through Gateway API.
+   The sidecar-style gateway on port 15443 does not work.
+3. Gateway API CRDs from the **experimental** channel (v1.2.1).
+
+Without them, draining the local `catalog` produced 820 HTTP 5xx errors
+because the remote endpoint was never discovered.
 
 ## Prerequisites
 
-- AWS CLI v2 with credentials that can create Amazon EKS clusters, VPCs, load
-  balancers and IAM roles in both Regions (set `AWS_PROFILE` to pick a profile).
-- `eksctl`, `kubectl`, `make`, `openssl` and `curl`. The scripts download the
-  pinned Istio 1.31.0 release into `.istio/` and verify its SHA-256 checksum.
-- To run the load test: a deployed
+- An AWS account where you can create EKS clusters, VPCs, NAT gateways, load
+  balancers and IAM roles in us-east-1 and sa-east-1. Set `AWS_PROFILE` to
+  choose the credentials.
+- Room for **one VPC and one Elastic IP in each Region**. `./fedmesh preflight`
+  checks this.
+- `aws` (v2), `eksctl`, `kubectl`, `jq`, `curl`, `openssl` and `make`.
+  `./fedmesh` downloads Istio 1.31.0 into `.istio/` and checks its SHA-256.
+- For the TUI: Python 3.10 or later. `./fedmesh tui` creates `tui/.venv` the
+  first time it runs.
+- For the load test (optional): a
   [Distributed Load Testing on AWS](https://aws.amazon.com/solutions/implementations/distributed-load-testing-on-aws/)
-  stack in us-east-1. It runs the k6 script and writes the `kpi-*.csv` results
-  to its S3 bucket.
-- Optional, for the charts: Python 3.10+ and `pip install -r loadtest/requirements.txt`.
+  stack in us-east-1.
 
-## Run it
+## Quick start
 
 ```bash
-# 1. Provision both clusters (~18 min each; run in parallel).
-eksctl create cluster -f clusters/use1.yaml &
-eksctl create cluster -f clusters/sae1.yaml &
-wait
+git clone https://github.com/aws-samples/sample-eks-federated-istio-ambient-mesh.git
+cd sample-eks-federated-istio-ambient-mesh
+export AWS_PROFILE=<your-profile>
 
-./scripts/00-kubeconfig.sh       # kubectl contexts: use1 / sae1
-./scripts/00b-certs.sh           # offline demo root CA + one intermediate per cluster
-./scripts/01-istio-install.sh    # Istio ambient + shared CA on both
-./scripts/02-federate.sh         # east-west gateways + cross-cluster discovery
-./scripts/02b-rotate-remote-secrets.sh  # short-lived, rotated remote-secret tokens
-./scripts/02c-restrict-api-endpoints.sh # required: API only from your IP + peer NAT
-./scripts/03-observability.sh    # Prometheus + Kiali on both
-./scripts/04-deploy-app.sh       # retail store app, global catalog, ingress (your IP only), waypoint
-./scripts/05-endpoints.sh        # print each Region's ingress hostname
+./fedmesh tui          # terminal UI: press 1-4 in order, or use the keys below
+# or, without the UI:
+./fedmesh all          # preflight + up + mesh + app (about 30 minutes)
+./fedmesh status       # health of both clusters and the storefront
+./fedmesh failover     # drain the us-east-1 catalog for 60 s and watch it fail over
+./fedmesh down         # delete everything (asks you to type DELETE)
 ```
 
-Then create a k6 test in Distributed Load Testing on AWS with
-`loadtest/mesh-targets.js`, set `TARGET_URL` to the us-east-1 ingress URL, and
-use the traffic shape from the measurements below (3 tasks, concurrency 10,
-1 min ramp-up, 3 min hold).
+TUI keys: `p` preflight, `u` create clusters, `m` mesh, `a` app, `f` failover
+drill, `s` refresh status, `x` stop the running command, `d` tear down, `q`
+quit. The TUI only runs `./fedmesh` commands and shows their output, so both
+ways do the same thing.
 
-The storefront load balancers only accept your workstation's IP by default.
-Before the load test, allow the load generator's egress IPs too and re-run
-`04-deploy-app.sh` (it is idempotent), for example when the DLT tasks leave
-through a NAT gateway:
+## Commands
 
-```bash
-INGRESS_ALLOWED_CIDRS="$(curl -s https://checkip.amazonaws.com)/32,<DLT NAT IP>/32" \
-  ./scripts/04-deploy-app.sh
-```
-
-## Visualizing the results (optional)
-
-DLT stores each run's k6 `kpi-*.csv` files in its results S3 bucket. Download
-them to `data/dlt-results/` and chart the catalog latency and the throughput
-around the drain window:
-
-```bash
-python3 loadtest/plot_failover.py --csv 'data/dlt-results/kpi-*.csv' \
-  --drain-start '2026-09-18 17:12:26' --drain-end '2026-09-18 17:13:54'
-```
-
-## Failover demo
-
-With load running against the us-east-1 ingress, drain the local catalog:
-
-```bash
-kubectl --context use1 -n demo scale deploy/catalog --replicas=0
-```
-
-The storefront keeps serving: `ui` calls to the global `catalog` service go
-through the `demo-waypoint` proxy, which sends them across the east-west gateway
-to sa-east-1 while no local endpoint is left. In us-east-1,
-`istioctl ztunnel-config services` only counts the local endpoints, so it shows
-`catalog` dropping from 1/1 to 0/0 while requests keep succeeding; the remote
-endpoint is visible from the sa-east-1 side:
-
-```bash
-istioctl --context use1 ztunnel-config services | grep "demo  *catalog "   # 1/1 -> 0/0 during the drain
-istioctl --context sae1 ztunnel-config services | grep "demo  *catalog "   # 2/2 (local + remote)
-kubectl --context sae1 -n demo logs deploy/catalog --since=1m | grep -c " 200 "  # requests served cross-Region
-```
-
-A direct `/health` probe confirms the hop: it answers **200** the whole time,
-stepping from ~16 ms (local pod) to ~119 ms (cross-Region RTT us-east-1↔sa-east-1).
-Scale it back with `--replicas=1` and the endpoint count returns to 2/2.
-Expect one or two failed requests while the restored pod joins (retested on
-18/12/2026: 1 of 20 requests returned 500 during the restore, then all 200).
-
-**Measured under load (Distributed Load Testing on AWS, k6, us-east-1 ingress, 30 virtual users).** Draining
-the local catalog mid-run, the storefront stayed up and the `catalog`
-response-time series stepped up cleanly instead of erroring:
-
-| Metric | Local (steady) | During cross-Region failover |
+| Command | What it does | Time |
 |---|---|---|
-| `catalog` p50 | 301 ms | 803 ms |
-| `catalog` p95 | 740 ms | 1928 ms |
+| `preflight` | Checks tools, credentials, VPC and Elastic IP quotas, and VPC Block Public Access mode in both Regions. | seconds |
+| `up` | Creates both clusters in parallel from `clusters/*.yaml`, then writes the kubectl contexts `use1` and `sae1`. Skips clusters that already exist. | ~20 min |
+| `mesh` | Demo CA and per-cluster intermediates, Istio ambient, east-west gateways, remote secrets, token rotation, and the EKS endpoint allowlist. | ~6 min |
+| `app` | Prometheus and Kiali, the retail store app, the global `catalog`, the waypoint and the allowlisted ingress. Prints each Region's storefront URL. | ~4 min |
+| `all` | `preflight`, `up`, `mesh` and `app` in order. | ~30 min |
+| `status [--json]` | Nodes, API endpoint access, istiod, peer sync, east-west gateway, last rotation, `catalog` replicas and a storefront HTTP check, for both clusters. | ~15 s |
+| `failover [--seconds N]` | The [failover drill](#failover-drill). | N + 50 s |
+| `probe [SECONDS]` | Probes `ui → catalog` without draining anything. | |
+| `endpoints` | Prints the storefront URL of each Region. | |
+| `kiali [CTX] [PORT]` | Port-forwards Kiali (default `use1`, port 20001). | |
+| `restrict` | Applies the EKS public endpoint allowlist again, for example after your IP changes. | ~3 min |
+| `down [--yes]` | Deletes the Gateways and LoadBalancer Services, waits until the load balancers are gone, then deletes both clusters and the rotator IAM roles. | ~15 min |
 
-Whole run: 3,673 requests succeeded and 2 failed (0.05 %).
-Retested on 25/12/2026 on freshly created clusters, following this README end to
-end: 3,327 requests succeeded and 3 failed (0.09 %, all HTTP 500 on `catalog`
-around the drain and restore).
+Every step can run again safely. Logs of parallel steps go to `data/logs/`.
 
-Before the ambient multi-network fixes (see *Known limitations*), the same drain
-produced **820 HTTP 5xx** on `ui → catalog` because the remote endpoint was never
-discovered — the storefront hard-failed instead of failing over. The three fixes
-that made cross-Region failover work are encoded in `manifests/istio-*.yaml` and
-`scripts/02-federate.sh`:
+Settings (environment variables):
 
-1. istiod `AMBIENT_ENABLE_MULTI_NETWORK=true` and `AMBIENT_ENABLE_BAGGAGE=true`.
-2. An **ambient** east-west gateway on the HBONE port (15008) via Gateway API
-   (`gatewayClassName: istio-east-west`) — not the sidecar 15443 gateway.
-3. Gateway API **EXPERIMENTAL**-channel CRDs (v1.2.1).
+| Variable | Default | Used by |
+|---|---|---|
+| `AWS_PROFILE` | your default credentials | all |
+| `ADMIN_CIDRS` | your public IP `/32` | `mesh`, `restrict`: who may reach the EKS public endpoints |
+| `INGRESS_ALLOWED_CIDRS` | your public IP `/32` | `app`: who may reach the storefront |
+| `CL_A_NAME`, `CL_A_REGION`, `CL_B_NAME`, `CL_B_REGION` | `dlt-mesh-use1`, `us-east-1`, `dlt-mesh-sae1`, `sa-east-1` | all. If you change them, change `clusters/*.yaml` too. |
+| `LOCAL_MS` | `40` | `failover`: a response faster than this came from the local Region |
+
+## Failover drill
+
+`./fedmesh failover` runs this sequence. Press `f` in the TUI to run it there.
+
+1. **Baseline** (15 s): the `ui` pod in us-east-1 calls `http://catalog/health`
+   twice a second.
+2. **Drain** (60 s by default): `catalog` in us-east-1 is scaled to 0. Every
+   call now goes over the east-west gateway to sa-east-1.
+3. **Restore**: `catalog` is scaled back to 1 and probed for 15 s more. If you
+   stop the drill (Ctrl-C, or `x` in the TUI), it still restores `catalog`.
+
+Each request prints a machine-readable line
+(`FM probe t=… phase=drain code=200 ms=118`). The TUI draws these lines, and
+the full log is saved in `data/logs/failover-<time>.log`. Result on 27/12/2026
+with a 25 s drain:
+
+| Phase | Requests | Failed | Served locally | p50 |
+|---|---|---|---|---|
+| baseline | 23 | 0 | 56 % | 4 ms |
+| drain | 43 | 0 | 4 % | 118 ms |
+| restore | 32 | 1 | 37 % | 118 ms |
+
+How to read it:
+
+- **Before the drain, about half the calls already go to sa-east-1.** A global
+  Service balances across all its endpoints. Nothing in this sample makes the
+  waypoint prefer local endpoints, so expect a mix of ~4 ms (local) and
+  ~120 ms (us-east-1 ↔ sa-east-1 round trip).
+- **During the drain**, every call crosses Regions and still returns 200.
+- **One error during restore is normal.** It happens while the new pod joins
+  (a 503 in this run).
+
+To check the endpoints yourself:
+
+```bash
+.istio/istio-1.31.0/bin/istioctl --context use1 ztunnel-config services | grep "demo  *catalog "  # 1/1, then 0/0 during the drain
+.istio/istio-1.31.0/bin/istioctl --context sae1 ztunnel-config services | grep "demo  *catalog "  # 2/2 (local + remote)
+```
+
+In us-east-1, ztunnel only counts local endpoints, so it shows `0/0` during
+the drain while requests keep succeeding.
+
+## Load test with Distributed Load Testing on AWS
+
+1. Allow the load generator's egress IPs on the storefront, then run `app`
+   again (it is safe to repeat):
+
+   ```bash
+   INGRESS_ALLOWED_CIDRS="$(curl -s https://checkip.amazonaws.com)/32,<DLT NAT IP>/32" ./fedmesh app
+   ```
+
+2. In Distributed Load Testing on AWS, create a k6 test from
+   `loadtest/mesh-targets.js` and set `TARGET_URL` to the us-east-1 URL from
+   `./fedmesh endpoints`. The runs below used 3 tasks, concurrency 10, 1 min
+   ramp-up and 3 min hold.
+3. While it runs, start `./fedmesh failover --seconds 90`.
+4. Download the `kpi-*.csv` results to `data/dlt-results/` and draw the
+   catalog latency around the drain:
+
+   ```bash
+   pip install -r loadtest/requirements.txt
+   python3 loadtest/plot_failover.py --csv 'data/dlt-results/kpi-*.csv' \
+     --drain-start '2026-09-18 17:12:26' --drain-end '2026-09-18 17:13:54'
+   ```
+
+Measured with 30 virtual users against the us-east-1 storefront:
+
+| Run | Requests OK | Failed | `catalog` p50 / p95, steady | `catalog` p50 / p95, drain |
+|---|---|---|---|---|
+| 18/09/2026 | 3,673 | 2 (0.05 %) | 301 / 740 ms | 803 / 1,928 ms |
+| 25/12/2026, new clusters | 3,327 | 3 (0.09 %) | | |
+
+These are storefront page times (the `ui` renders after several backend
+calls), so they are higher than the single-hop probe above. In both runs all
+the failures were HTTP 500 on `catalog` around the drain and restore.
 
 ## Security model
 
-- **No long-lived cross-cluster credential.** Each istiod reads its peer through a
-  remote secret whose token lives 12 h. `02-federate.sh` streams the bootstrap
-  secret to `kubectl apply` through stdin, so the token is never written to disk. A CronJob in each cluster
-  (`scripts/02b-rotate-remote-secrets.sh`) mints a new one every 3 h.
+- **No long-lived cross-cluster credential.** Each istiod reads its peer
+  through a remote secret whose token lasts 12 hours. The first secret is
+  piped into `kubectl apply --server-side` through stdin, so the token is never
+  written to disk or to the `last-applied-configuration` annotation.
 - **The rotator's IAM role has no IAM permissions.** EKS Pod Identity gives the
-  CronJob the role; `aws eks get-token` only presigns `sts:GetCallerIdentity`.
-  An EKS access entry on the peer maps the role to the group
-  `fedmesh:token-minter`, whose only RBAC is `create` on
-  `serviceaccounts/token` for `istio-reader-service-account` in `istio-system`.
-  Locally, the rotator can only `get`/`patch` the one remote secret.
+  CronJob the role, and `aws eks get-token` only presigns
+  `sts:GetCallerIdentity`. An EKS access entry on the peer maps the role to the
+  group `fedmesh:token-minter`. That group's only RBAC permission is `create`
+  on `serviceaccounts/token` for `istio-reader-service-account` in
+  `istio-system`. On its own cluster, the rotator can only `get` and `patch`
+  its one remote secret.
 - **Revocation.** Recreating `istio-reader-service-account` invalidates every
-  token minted for it (verified: the old tokens return 401).
-- **EKS API endpoints are restricted.** Private endpoint on for the nodes; the
-  public endpoint only accepts your IP and the peer's NAT IPs (see
-  [EKS API endpoints](#eks-api-endpoints)).
-- **East-west gateways are restricted** to the peer cluster's NAT egress IPs
-  (`loadBalancerSourceRanges`, applied through the Gateway `parametersRef`).
-  Port 15008 only accepts mesh mTLS (`ISTIO_MUTUAL`).
-- **What a leaked reader token can do.** The token belongs to
-  `istio-reader-service-account`, whose Istio ClusterRole can `get`, `list`
-  and `watch` Secrets, Pods, Services and other objects in **every namespace**
-  of the peer cluster. The 12 h lifetime and revocation limit the exposure, but
-  do not run this federation between clusters with different trust levels.
-- **Lab CA.** `scripts/00b-certs.sh` creates an offline demo root that signs one
-  intermediate per cluster (`data/certs`, gitignored). Only the intermediates
-  are uploaded (`cacerts` Secret); keep `root-key.pem` off the clusters. For
-  production, keep the root offline or in AWS Private Certificate Authority and
-  issue the per-cluster intermediates from it.
-- **Ingress.** The storefront Gateway is an internet-facing HTTP load balancer on
-  port 80 (demo only, no TLS) that only accepts `INGRESS_ALLOWED_CIDRS`
-  (default: your IP), applied through the Gateway `parametersRef` before the
-  load balancer exists. The upstream `ui` Service is switched to `ClusterIP`, so
-  the Gateway is the only entry point. Add TLS before exposing anything real.
-- **Control plane logs.** `clusters/*.yaml` turns on the `audit` and
-  `authenticator` logs, and node volumes are encrypted.
-- **Supply chain.** Istio, the Gateway API CRDs and the retail-store manifest
-  are downloaded from their GitHub releases and checked against pinned SHA-256
-  values before anything is applied; the chart helper's Python dependencies are
-  pinned. The rotator image is pinned by digest; it is a
+  token minted for it (tested: old tokens return 401).
+- **EKS API endpoints are restricted.** Nodes use the private endpoint. The
+  public endpoint is needed only because each rotator calls the peer API
+  through its NAT gateway. `./fedmesh mesh` (step `restrict`) allows only
+  `ADMIN_CIDRS` and the peer's NAT IPs. Run `./fedmesh restrict` again if your
+  IP changes.
+- **East-west gateways are restricted** to the peer cluster's NAT IPs through
+  `loadBalancerSourceRanges`. Port 15008 accepts only mesh mTLS
+  (`ISTIO_MUTUAL`). `./fedmesh` stops instead of creating an open gateway when
+  it cannot find the peer's NAT IPs.
+- **What a leaked reader token allows.** It belongs to
+  `istio-reader-service-account`, which can `get`, `list` and `watch` Secrets,
+  Pods, Services and other objects in **every namespace** of the peer cluster.
+  The 12-hour lifetime and revocation limit the exposure. Do not federate
+  clusters that have different trust levels.
+- **Lab CA.** The demo root and its key stay in `data/certs/` (gitignored).
+  Only the intermediates go to the clusters (`cacerts` Secret). For
+  production, keep the root offline or in AWS Private Certificate Authority.
+- **Ingress.** The storefront is plain HTTP on port 80 and accepts only
+  `INGRESS_ALLOWED_CIDRS`. The allowlist ConfigMap is created before the
+  Gateway, so the load balancer is never open. The upstream `ui` Service is
+  changed to `ClusterIP`, so the Gateway is the only way in. Add TLS before
+  you expose anything real.
+- **Logs and encryption.** `clusters/*.yaml` turns on the EKS `audit` and
+  `authenticator` logs and encrypts the node volumes.
+- **Supply chain.** Istio, the Gateway API CRDs and the retail store manifest
+  are downloaded once and checked against pinned SHA-256 values before
+  anything is applied. The rotator image is pinned by digest. It is a
   community image, so build and scan your own for anything beyond a demo.
+  Python dependencies are pinned.
 
-### EKS API endpoints
-
-Each cluster is created with both the private and the public API endpoint
-(`clusterEndpoints` in `clusters/*.yaml`). Its own nodes use the private
-endpoint inside the VPC. The public endpoint is needed because each rotator
-calls the peer API through its NAT gateway; `scripts/02c-restrict-api-endpoints.sh`
-(a required step) limits it to your IP and the peer's NAT IPs. If your public
-IP changes, run the script again, or pass `ADMIN_CIDRS="<cidr>,<cidr>"`.
-
-## Cost & teardown
+## Cost and cleanup
 
 Left running, the lab costs about **US$28 per day** at on-demand list prices
-(December 2026). Check your own estimate with the
-[AWS Pricing Calculator](https://calculator.aws/):
+(December 2026). Check your own numbers with the
+[AWS Pricing Calculator](https://calculator.aws/).
 
 | Per day | us-east-1 | sa-east-1 |
 |---|---|---|
@@ -227,43 +263,82 @@ Left running, the lab costs about **US$28 per day** at on-demand list prices
 | 2 Classic Load Balancers (ingress, east-west) | US$1.20 | US$1.63 |
 | 3 × 40 GB gp3 volumes | US$0.32 | US$0.61 |
 
-Data transfer between the Regions, NAT data processing, CloudWatch Logs and
-the Distributed Load Testing on AWS stack are extra.
-
-Tear everything down with:
+Data transfer between Regions, NAT data processing, CloudWatch Logs and the
+Distributed Load Testing on AWS stack cost extra.
 
 ```bash
-./scripts/99-teardown.sh    # asks for confirmation
+./fedmesh down     # type DELETE to confirm; then it offers to delete data/ (demo CA keys)
 ```
 
-It deletes the Gateways and LoadBalancer Services and waits until their load
-balancers are gone. Then it deletes both clusters (VPCs, NAT gateways, node
-groups) and the rotator IAM roles, and offers to delete the local `data/`
-folder (demo CA keys). If you deployed Distributed Load Testing on AWS only for this demo,
-delete its CloudFormation stack too.
+The load balancers are deleted first because leftover load balancers keep
+billing and block the VPC delete. If you deployed Distributed Load Testing on
+AWS only for this demo, delete its CloudFormation stack too.
 
-## Known limitations (Istio 1.31 ambient multicluster)
+## Troubleshooting
 
-- Multi-network only; single-network is untested/unsupported.
-- Multi-primary only; primary-remote does not work.
-- Waypoints must be **identically named** across clusters (here: `demo-waypoint`).
-- Remote-network load is **not evenly balanced** (HTTP multiplexing) — a single
-  remote endpoint can take a disproportionate share. This is expected.
+| Symptom | Cause and fix |
+|---|---|
+| `preflight` warns about **VPC Block Public Access** | Your account blocks internet gateway traffic, so public subnets cannot reach the internet and nodes never join. Add `allow-bidirectional` exclusions for the eksctl public subnets after `up` creates them, or turn the block off for the lab. |
+| `preflight` says the **VPC or Elastic IP quota is full** | Each cluster needs one VPC and one Elastic IP (NAT gateway). Free one, or ask for a quota increase. |
+| Nodes become **NotReady** after `restrict` | The private endpoint is off, so nodes reach the API through the public endpoint, which is now allowlisted. `restrict` turns the private endpoint on; run `./fedmesh restrict` again. |
+| `mesh` fails at CreateAccessEntry with **invalid principal** | IAM is still propagating the new role. `./fedmesh` waits and retries up to 2 minutes; run `./fedmesh mesh` again if it still fails. |
+| `status` shows the **peer not synced** | Check the remote secret's `fedmesh/rotated-at` time and the logs of the latest `remote-secret-rotator-*` job in `istio-system`. A wrong NAT IP in the allowlist blocks the rotator. |
+| `status` shows the **storefront HTTP 000** | Your IP changed. Run `INGRESS_ALLOWED_CIDRS=<new-ip>/32 ./fedmesh app` and `./fedmesh restrict`. |
+| `/home` returns 500 after an outage | The in-cluster demo datastores lost their data. Restart them: `kubectl --context use1 -n demo rollout restart deploy/carts deploy/catalog`. |
+| ztunnel shows `catalog 0/0` in us-east-1 during the drill | Expected: it only counts local endpoints. See [Failover drill](#failover-drill). |
+
+## Known limitations
+
+These come from Istio 1.31 ambient multicluster:
+
+- Multi-network only. Single-network is not tested.
+- Multi-primary only. Primary-remote does not work.
+- Waypoints must have the **same name** in every cluster (here: `demo-waypoint`).
+- Remote-network load is not evenly balanced (HTTP multiplexing), so one
+  remote endpoint can take a large share. This is expected.
+- Without a locality setting, a global Service sends part of its traffic to
+  the other Region even when local endpoints are healthy.
 - Ambient east-west gateways carry only meshed mTLS traffic.
 
-## Third-party software
+## Repository layout
 
-This repository contains only scripts and manifests. At run time it downloads
-or deploys:
+```
+fedmesh                 the CLI (bash)
+lib/common.sh           settings, output helpers, pinned downloads
+lib/clusters.sh         preflight, up, restrict, down
+lib/mesh.sh             CA, Istio install, federation, token rotation
+lib/app.sh              observability, retail store app, ingress, endpoints
+lib/ops.sh              status, failover drill, probe
+tui/                    Textual UI (fedmesh_tui.py) and logo art (logos.py)
+clusters/               eksctl cluster configs
+manifests/              Istio operator configs, app namespace, ingress Gateway
+loadtest/               k6 script for Distributed Load Testing on AWS, chart helper
+docs/                   architecture diagram (PNG + interactive HTML), TUI screenshot
+```
+
+## Third-party software and trademarks
+
+This repository contains only scripts, manifests and the TUI. At run time it
+downloads or deploys:
 
 | Component | License | How it is used |
 |---|---|---|
 | [Istio](https://github.com/istio/istio) 1.31.0 (istioctl, sample addons, cert Makefile) | Apache-2.0 | Downloaded release, checksum-verified |
-| [Kubernetes Gateway API](https://github.com/kubernetes-sigs/gateway-api) v1.2.1 CRDs | Apache-2.0 | Applied from the release URL |
-| [AWS Retail Store Sample App](https://github.com/aws-containers/retail-store-sample-app) v1.6.2 | MIT-0 | Applied from the release URL |
+| [Kubernetes Gateway API](https://github.com/kubernetes-sigs/gateway-api) v1.2.1 CRDs | Apache-2.0 | Downloaded release, checksum-verified |
+| [AWS Retail Store Sample App](https://github.com/aws-containers/retail-store-sample-app) v1.6.2 | MIT-0 | Downloaded release, checksum-verified |
 | Prometheus and Kiali (Istio sample addons) | Apache-2.0 | Applied from the Istio release |
 | [alpine/k8s](https://github.com/alpine-docker/k8s) image | MIT | Rotator CronJob, pinned by digest |
-| pandas, matplotlib (optional charts) | BSD-3-Clause, PSF-based | `pip install -r loadtest/requirements.txt` |
+| [Textual](https://github.com/Textualize/textual) | MIT | TUI (`tui/requirements.txt`) |
+| pandas, matplotlib (optional charts) | BSD-3-Clause, PSF-based | `loadtest/requirements.txt` |
+| Pillow (only to regenerate the logo art) | MIT-CMU | `tui/requirements-dev.txt` |
+
+The TUI header shows the Amazon EKS icon from the
+[AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) and the
+Istio icon from the [CNCF artwork repository](https://github.com/cncf/artwork/tree/main/projects/istio),
+drawn as terminal art (`tui/assets/`, `tui/render_logos.py`). Amazon Web
+Services, AWS and Amazon EKS are trademarks of Amazon.com, Inc. or its
+affiliates. Istio is a trademark of The Linux Foundation. Their use here
+only identifies the technologies and does not imply endorsement.
 
 ## Security
 

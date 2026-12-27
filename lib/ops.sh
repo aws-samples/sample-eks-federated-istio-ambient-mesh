@@ -111,7 +111,7 @@ cmd_failover() {
   [[ "${1:-}" == "--seconds" ]] && secs="${2:?--seconds needs a value}"
   require_contexts
   log_file="$LOG_DIR/failover-$(date -u +%Y%m%dT%H%M%SZ).log"
-  log "failover drill on $CL_A_NAME: ui -> $GLOBAL_SVC, drain ${secs}s (log: $log_file)"
+  log "failover drill on $CL_A_NAME: ui -> $GLOBAL_SVC, drain ${secs}s (log: ${log_file#"$HERE"/})"
   trap 'probe_stop; restore_catalog; trap - INT TERM; exit 130' INT TERM
   {
     probe_start baseline; echo "FM event phase=baseline"

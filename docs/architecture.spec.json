@@ -1,0 +1,345 @@
+{
+  "title": "Federated Istio ambient mesh on Amazon EKS",
+  "subtitle": "us-east-1 ⇄ sa-east-1 · cross-Region failover of the global catalog",
+  "caption": {
+    "eyebrow": "Reference architecture",
+    "title": "Cross-Region failover with a federated Istio ambient mesh on Amazon EKS",
+    "text": "Two EKS clusters, each with its own istiod, form one mesh over two networks. The ui calls the global catalog through a waypoint; when the local catalog has no endpoints, calls cross the HBONE east-west gateway to the other Region.",
+    "meta": [
+      "Istio 1.31 ambient",
+      "Gateway API v1.2.1 experimental",
+      "Amazon EKS 1.33"
+    ]
+  },
+  "services": [
+    {
+      "id": "dlt",
+      "service": "Distributed Load Testing on AWS",
+      "icon": "Arch_AWS-Fargate_48.png",
+      "category": "management",
+      "label": "Load test (k6)",
+      "role": "Distributed Load Testing on AWS runs k6 browsing profiles against the us-east-1 storefront. Its NAT egress IP is allowlisted on the ingress load balancer.",
+      "external": true
+    },
+    {
+      "id": "lb1",
+      "service": "Elastic Load Balancing",
+      "category": "networking",
+      "label": "Ingress LB (allowlist)",
+      "role": "Gateway API ingress. loadBalancerSourceRanges comes from the ingress-options ConfigMap, created before the Gateway so the LB is never open.",
+      "parentId": "r1"
+    },
+    {
+      "id": "ui1",
+      "service": "ui",
+      "icon": "tech-icons/kubernetes-pod.svg",
+      "category": "compute",
+      "label": "ui",
+      "role": "Retail store storefront (retail-store-sample-app v1.6.2).",
+      "parentId": "ns1"
+    },
+    {
+      "id": "wp1",
+      "service": "demo-waypoint",
+      "icon": "tech-icons/envoy.svg",
+      "category": "networking",
+      "label": "waypoint",
+      "role": "Ambient L7 waypoint, same name in both clusters (required for multicluster L7).",
+      "parentId": "ns1"
+    },
+    {
+      "id": "cat1",
+      "service": "catalog",
+      "icon": "tech-icons/kubernetes-pod.svg",
+      "category": "compute",
+      "label": "catalog (global)",
+      "role": "istio.io/global=true: endpoints from both clusters form one Service. The failover drill scales it to 0.",
+      "parentId": "ns1"
+    },
+    {
+      "id": "istiod1",
+      "service": "istiod",
+      "icon": "tech-icons/istio.svg",
+      "category": "management",
+      "label": "istiod",
+      "role": "Primary control plane (AMBIENT_ENABLE_MULTI_NETWORK, AMBIENT_ENABLE_BAGGAGE). Watches the peer API with a 12 h token.",
+      "parentId": "sys1"
+    },
+    {
+      "id": "rot1",
+      "service": "remote-secret-rotator",
+      "icon": "tech-icons/kubernetes.svg",
+      "category": "security",
+      "label": "token rotator (3 h)",
+      "role": "EKS Pod Identity role with no IAM permissions; mapped on the peer to fedmesh:token-minter, which can only create tokens for istio-reader-service-account.",
+      "parentId": "sys1"
+    },
+    {
+      "id": "api1",
+      "service": "Amazon Elastic Kubernetes Service",
+      "category": "compute",
+      "label": "EKS API (private + allowlist)",
+      "role": "Private endpoint for nodes; public endpoint only for the admin /32 and the peer NAT IP.",
+      "parentId": "r1"
+    },
+    {
+      "id": "ew2",
+      "service": "East-west gateway",
+      "icon": "tech-icons/istio.svg",
+      "category": "networking",
+      "label": "east-west gateway HBONE 15008",
+      "role": "Gateway class istio-east-west, ISTIO_MUTUAL only; its LB accepts only the us-east-1 NAT IP.",
+      "parentId": "sys2"
+    },
+    {
+      "id": "istiod2",
+      "service": "istiod",
+      "icon": "tech-icons/istio.svg",
+      "category": "management",
+      "label": "istiod",
+      "role": "Primary control plane for network-sae1.",
+      "parentId": "sys2"
+    },
+    {
+      "id": "rot2",
+      "service": "remote-secret-rotator",
+      "icon": "tech-icons/kubernetes.svg",
+      "category": "security",
+      "label": "token rotator (3 h)",
+      "role": "Refreshes the sa-east-1 remote secret that points at us-east-1.",
+      "parentId": "sys2"
+    },
+    {
+      "id": "cat2",
+      "service": "catalog",
+      "icon": "tech-icons/kubernetes-pod.svg",
+      "category": "compute",
+      "label": "catalog (global)",
+      "role": "Serves us-east-1 calls while the local catalog there is drained.",
+      "parentId": "ns2"
+    },
+    {
+      "id": "api2",
+      "service": "Amazon Elastic Kubernetes Service",
+      "category": "compute",
+      "label": "EKS API (private + allowlist)",
+      "role": "Public endpoint only for the admin /32 and the us-east-1 NAT IP.",
+      "parentId": "r2"
+    }
+  ],
+  "connections": [
+    {
+      "id": "e-load",
+      "source": "dlt",
+      "target": "lb1",
+      "label": "HTTP",
+      "type": "network"
+    },
+    {
+      "id": "e-lb-ui",
+      "source": "lb1",
+      "target": "ui1",
+      "type": "network"
+    },
+    {
+      "id": "e-ui-wp",
+      "source": "ui1",
+      "target": "wp1",
+      "type": "network"
+    },
+    {
+      "id": "e-wp-cat",
+      "source": "wp1",
+      "target": "cat1",
+      "label": "local",
+      "type": "network"
+    },
+    {
+      "id": "e-wp-ew",
+      "source": "wp1",
+      "target": "ew2",
+      "label": "HBONE mTLS",
+      "type": "network"
+    },
+    {
+      "id": "e-ew-cat",
+      "source": "ew2",
+      "target": "cat2",
+      "label": "failover",
+      "type": "network"
+    },
+    {
+      "id": "e-disc1",
+      "source": "istiod1",
+      "target": "api2",
+      "label": "watch",
+      "type": "data"
+    },
+    {
+      "id": "e-disc2",
+      "source": "istiod2",
+      "target": "api1",
+      "label": "watch",
+      "type": "data"
+    },
+    {
+      "id": "e-rot1",
+      "source": "rot1",
+      "target": "api2",
+      "label": "TokenRequest",
+      "type": "iam"
+    },
+    {
+      "id": "e-rot2",
+      "source": "rot2",
+      "target": "api1",
+      "label": "TokenRequest",
+      "type": "iam"
+    }
+  ],
+  "groups": [
+    {
+      "id": "r1",
+      "label": "us-east-1 (primary) · network-use1",
+      "variant": "region"
+    },
+    {
+      "id": "eks1",
+      "label": "EKS dlt-mesh-use1",
+      "parent": "r1",
+      "variant": "group",
+      "icon": "Arch_Amazon-Elastic-Kubernetes-Service_48.png"
+    },
+    {
+      "id": "ns1",
+      "label": "demo (ambient)",
+      "parent": "eks1",
+      "variant": "group",
+      "icon": "none"
+    },
+    {
+      "id": "sys1",
+      "label": "istio-system",
+      "parent": "eks1",
+      "variant": "group",
+      "icon": "none"
+    },
+    {
+      "id": "r2",
+      "label": "sa-east-1 · network-sae1",
+      "variant": "region"
+    },
+    {
+      "id": "eks2",
+      "label": "EKS dlt-mesh-sae1",
+      "parent": "r2",
+      "variant": "group",
+      "icon": "Arch_Amazon-Elastic-Kubernetes-Service_48.png"
+    },
+    {
+      "id": "sys2",
+      "label": "istio-system",
+      "parent": "eks2",
+      "variant": "group",
+      "icon": "none"
+    },
+    {
+      "id": "ns2",
+      "label": "demo (ambient)",
+      "parent": "eks2",
+      "variant": "group",
+      "icon": "none"
+    }
+  ],
+  "direction": "LR",
+  "steps": [
+    {
+      "nodes": [
+        "dlt",
+        "lb1",
+        "ui1"
+      ],
+      "edges": [
+        "e-load",
+        "e-lb-ui"
+      ],
+      "eyebrow": "1 · Load",
+      "title": "Load reaches the us-east-1 storefront",
+      "body": "Distributed Load Testing on AWS drives k6 at the ingress load balancer, which only allows its NAT IP and the admin /32 (`INGRESS_ALLOWED_CIDRS`).",
+      "badge": false
+    },
+    {
+      "nodes": [
+        "ui1",
+        "wp1",
+        "cat1",
+        "ew2",
+        "cat2"
+      ],
+      "edges": [
+        "e-ui-wp",
+        "e-wp-cat",
+        "e-wp-ew",
+        "e-ew-cat"
+      ],
+      "eyebrow": "2 · Steady state",
+      "title": "ui → waypoint → global catalog",
+      "body": "`catalog` is labelled `istio.io/global=true`, so the waypoint balances across both Regions: about half the calls are served locally (~4 ms), the rest cross to sa-east-1 (~120 ms).",
+      "badge": false
+    },
+    {
+      "tone": "warn",
+      "nodes": [
+        "wp1",
+        "ew2",
+        "cat2",
+        "cat1"
+      ],
+      "edges": [
+        "e-wp-ew",
+        "e-ew-cat"
+      ],
+      "tones": {
+        "cat1": "danger"
+      },
+      "eyebrow": "3 · Failover",
+      "title": "Local catalog drained",
+      "body": "`./fedmesh failover` scales the us-east-1 catalog to 0. Every call goes over HBONE 15008 to the sa-east-1 east-west gateway and the storefront keeps answering 200.",
+      "badge": false
+    },
+    {
+      "nodes": [
+        "istiod1",
+        "istiod2",
+        "api1",
+        "api2"
+      ],
+      "edges": [
+        "e-disc1",
+        "e-disc2"
+      ],
+      "eyebrow": "4 · Discovery",
+      "title": "Each istiod watches its peer",
+      "body": "Multi-primary, multi-network. The bootstrap remote secret is streamed to `kubectl apply --server-side` through stdin, so the token is never written to disk.",
+      "badge": false
+    },
+    {
+      "tone": "info",
+      "nodes": [
+        "rot1",
+        "rot2",
+        "api1",
+        "api2"
+      ],
+      "edges": [
+        "e-rot1",
+        "e-rot2"
+      ],
+      "eyebrow": "5 · Rotation",
+      "title": "12 h tokens, rotated every 3 h",
+      "body": "The rotator's IAM role has no IAM permissions. An EKS access entry on the peer maps it to `fedmesh:token-minter`, which may only create tokens for `istio-reader-service-account`.",
+      "badge": false
+    }
+  ],
+  "flowPeriod": 4
+}

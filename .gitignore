@@ -1,9 +1,9 @@
 # Runtime + sensitive material — never commit.
 # data/ holds the demo CA private keys (data/certs/**) and load test
-# artifacts. The scripts generate all of it; do not track it.
+# artifacts. ./fedmesh generates all of it; do not track it.
 data/
 
-# Pinned Istio distribution and checksum-verified manifests (scripts/lib.sh).
+# Pinned Istio distribution and checksum-verified manifests (lib/common.sh).
 .istio/
 .manifests/
 
@@ -13,3 +13,7 @@ data/
 # Editor / OS noise
 .DS_Store
 *.swp
+
+# TUI
+tui/.venv/
+__pycache__/

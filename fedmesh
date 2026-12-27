@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# fedmesh: build, operate and tear down the federated Istio ambient mesh lab.
+# Run ./fedmesh help for the commands. ./fedmesh tui opens the terminal UI.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$ROOT/lib/common.sh"
+# shellcheck source=lib/clusters.sh
+source "$ROOT/lib/clusters.sh"
+# shellcheck source=lib/mesh.sh
+source "$ROOT/lib/mesh.sh"
+# shellcheck source=lib/app.sh
+source "$ROOT/lib/app.sh"
+# shellcheck source=lib/ops.sh
+source "$ROOT/lib/ops.sh"
+
+usage() {
+  cat <<EOF
+Usage: ./fedmesh <command> [options]
+
+Build (run in order, or use 'all'):
+  preflight            check tools, credentials, quotas and VPC Block Public Access
+  up                   create both EKS clusters in parallel (~20 min) + kubeconfig
+  mesh                 shared CA, Istio ambient, federation, token rotation, API restriction
+  app                  Prometheus/Kiali, retail store app, global catalog, ingress
+  all                  preflight + up + mesh + app
+
+Operate:
+  status [--json]      health of both clusters, mesh and storefront
+  failover [--seconds N]
+                       drain the $CL_A_REGION catalog for N s (default 60) while
+                       probing the storefront, then restore it
+  probe [SECONDS]      probe the $CL_A_REGION storefront once per second
+  endpoints            print the storefront URL of each Region
+  kiali [CTX] [PORT]   port-forward Kiali (default $CL_A_CTX, 20001)
+  restrict             re-apply the EKS public endpoint allowlist
+  kubeconfig           write kubectl contexts $CL_A_CTX and $CL_B_CTX
+  tui                  open the terminal UI
+
+Clean up:
+  down [--yes]         delete both clusters, their load balancers and IAM roles
+
+Environment: AWS_PROFILE, ADMIN_CIDRS, INGRESS_ALLOWED_CIDRS, CL_A_*/CL_B_*
+(see README).
+EOF
+}
+
+cmd_all() { cmd_preflight; cmd_up; cmd_mesh; cmd_app; ok "lab ready: ./fedmesh status"; }
+
+cmd_tui() {
+  local py="$ROOT/tui/.venv/bin/python"
+  if [[ ! -x "$py" ]]; then
+    log "creating tui/.venv (one time)"
+    python3 -m venv "$ROOT/tui/.venv"
+    "$ROOT/tui/.venv/bin/pip" install -q -r "$ROOT/tui/requirements.txt"
+  fi
+  exec "$py" "$ROOT/tui/fedmesh_tui.py" "$@"
+}
+
+cmd="${1:-help}"; shift || true
+case "$cmd" in
+  preflight)  cmd_preflight "$@" ;;
+  up)         cmd_up "$@" ;;
+  kubeconfig) cmd_kubeconfig "$@" ;;
+  mesh)       cmd_mesh "$@" ;;
+  restrict)   require_contexts; cmd_restrict "$@" ;;
+  app)        cmd_app "$@" ;;
+  all)        cmd_all ;;
+  status)     cmd_status "$@" ;;
+  failover)   cmd_failover "$@" ;;
+  probe)      cmd_probe "$@" ;;
+  endpoints)  cmd_endpoints ;;
+  kiali)      cmd_kiali "$@" ;;
+  down)       cmd_down "$@" ;;
+  tui)        cmd_tui "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; die "unknown command: $cmd" ;;
+esac

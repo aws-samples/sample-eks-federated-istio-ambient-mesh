@@ -162,12 +162,15 @@ class FailoverPanel(Vertical):
         self._paint()
 
     def _paint(self) -> None:
-        colors = {"baseline": "green", "drain": "red", "restore": "yellow", "done": "cyan", "idle": "dim"}
+        colors = {"baseline": "green", "drain": "red", "restore": "yellow", "done": "cyan", "idle": "dim",
+                  "stopped": "yellow", "failed": "red"}
         where = {
             "baseline": "both Regions serve catalog",
             "drain": "us-east-1 catalog at 0 replicas: every call crosses to sa-east-1",
             "restore": "local catalog coming back",
             "done": "drill finished, local catalog restored",
+            "stopped": "drill stopped, local catalog restored",
+            "failed": "drill failed, check the output and ./fedmesh status",
             "idle": "press f to run the drill",
         }
         self.query_one("#fo-phase", Label).update(
@@ -337,9 +340,16 @@ class FedmeshApp(App):
             log.write(Text.from_ansi(line))
         rc = await self.proc.wait()
         self.proc = None
-        log.write(Text(f"exit {rc}", style="green" if rc == 0 else "bold red"))
-        self.notify(f"./fedmesh {args[0]} finished" if rc == 0 else f"./fedmesh {args[0]} failed (exit {rc})",
-                    severity="information" if rc == 0 else "error")
+        stopped = rc in (130, -signal.SIGINT)
+        if args[0] == "failover" and panel.phase not in ("done", "idle"):
+            panel.event("stopped" if stopped else "failed")
+        if stopped:
+            log.write(Text("stopped", style="yellow"))
+            self.notify(f"./fedmesh {args[0]} stopped", severity="warning")
+        else:
+            log.write(Text(f"exit {rc}", style="green" if rc == 0 else "bold red"))
+            self.notify(f"./fedmesh {args[0]} finished" if rc == 0 else f"./fedmesh {args[0]} failed (exit {rc})",
+                        severity="information" if rc == 0 else "error")
         self.action_refresh_status()
 
     @work(exclusive=True, group="status")

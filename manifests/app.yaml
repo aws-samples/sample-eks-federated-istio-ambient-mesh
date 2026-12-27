@@ -2,7 +2,7 @@
 #
 # The workload itself is the AWS retail-store-sample-app, applied by
 # 04-deploy-app.sh from a pinned upstream release (see $RETAIL_MANIFEST in
-# scripts/lib.sh) into this namespace. That release deploys:
+# lib/common.sh) into this namespace. That release deploys:
 #   ui (Java)  ->  catalog (Go/MySQL), carts (Java/DynamoDB-local),
 #                  orders (Java/Postgres+RabbitMQ), checkout (Node/Redis)
 # with all datastores running in-cluster.

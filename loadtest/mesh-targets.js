@@ -14,12 +14,12 @@
 // so loadtest/plot_failover.py can chart each one.
 //
 // Set TARGET_URL to the Region's ingress hostname printed by
-// scripts/05-endpoints.sh, for example http://<ingress-hostname>.
+// `./fedmesh endpoints`, for example http://<ingress-hostname>.
 import http from 'k6/http';
 import { check, group, sleep } from 'k6';
 
 if (!__ENV.TARGET_URL) {
-  throw new Error('Set TARGET_URL to the ingress URL printed by scripts/05-endpoints.sh');
+  throw new Error('Set TARGET_URL to the ingress URL printed by ./fedmesh endpoints');
 }
 const BASE_URL = __ENV.TARGET_URL.replace(/\/$/, '');
 

@@ -17,7 +17,7 @@ vpc:
   # through the private endpoint (inside the VPC), so they do not depend on the
   # public allowlist. The public endpoint is only for your workstation and the
   # peer cluster's rotator (through the peer's NAT gateway).
-  # scripts/02c-restrict-api-endpoints.sh (a required step) then limits the
+  # `./fedmesh mesh` (its last step, `restrict`) then limits the
   # public endpoint to your IP and the peer's NAT IPs.
   clusterEndpoints:
     publicAccess: true

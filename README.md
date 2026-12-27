@@ -8,7 +8,12 @@ calling the copy in the other Region. **Distributed Load Testing on AWS**
 measures what users see while that happens.
 
 One command, `./fedmesh`, builds, checks, drills and deletes the whole lab. A
-terminal UI drives the same commands.
+terminal UI drives the same commands. Its stack panel shows every component
+(EKS, istiod, ztunnel, waypoint, east-west gateway, Gateway API, Kiali,
+Prometheus, app, ingress, token rotator, control plane logs) with its version
+and a health dot per cluster.
+
+![fedmesh TUI dashboard with the running stack](docs/tui-dashboard.png)
 
 ![fedmesh TUI during a failover drill](docs/tui-failover.png)
 
@@ -309,7 +314,7 @@ lib/clusters.sh         preflight, up, restrict, down
 lib/mesh.sh             CA, Istio install, federation, token rotation
 lib/app.sh              observability, retail store app, ingress, endpoints
 lib/ops.sh              status, failover drill, probe
-tui/                    Textual UI (fedmesh_tui.py) and logo art (logos.py)
+tui/                    Textual UI (fedmesh_tui.py) and banner art (art.py)
 clusters/               eksctl cluster configs
 manifests/              Istio operator configs, app namespace, ingress Gateway
 loadtest/               k6 script for Distributed Load Testing on AWS, chart helper
@@ -330,14 +335,14 @@ downloads or deploys:
 | [alpine/k8s](https://github.com/alpine-docker/k8s) image | MIT | Rotator CronJob, pinned by digest |
 | [Textual](https://github.com/Textualize/textual) | MIT | TUI (`tui/requirements.txt`) |
 | pandas, matplotlib (optional charts) | BSD-3-Clause, PSF-based | `loadtest/requirements.txt` |
-| Pillow (only to regenerate the logo art) | MIT-CMU | `tui/requirements-dev.txt` |
+| [pyfiglet](https://github.com/pwaller/pyfiglet) (only to regenerate the banner) | MIT | `tui/requirements-dev.txt` |
 
-The TUI header shows the Amazon EKS icon from the
-[AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) and the
-Istio icon from the [CNCF artwork repository](https://github.com/cncf/artwork/tree/main/projects/istio),
-drawn as terminal art (`tui/assets/`, `tui/render_logos.py`). Amazon Web
-Services, AWS and Amazon EKS are trademarks of Amazon.com, Inc. or its
-affiliates. Istio is a trademark of The Linux Foundation. Their use here
+The TUI banner spells EKS, ISTIO and KIALI in the FIGlet "ANSI Shadow" font
+(`tui/render_art.py` writes `tui/art.py`), the same style as the
+[EKS Workshop](https://github.com/aws-samples/eks-workshop-v2) banner. No logo
+images are included. Amazon Web Services, AWS and Amazon EKS are trademarks of
+Amazon.com, Inc. or its affiliates. Istio and Kiali are trademarks of The Linux
+Foundation and Red Hat, Inc. respectively. Their use here
 only identifies the technologies and does not imply endorsement.
 
 ## Security

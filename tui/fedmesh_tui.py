@@ -25,9 +25,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, RichLog, Sparkline, Static
 
 try:
-    from . import logos  # type: ignore[no-redef]
+    from . import art  # type: ignore[no-redef]
 except ImportError:  # run as a script
-    import logos  # type: ignore[no-redef]
+    import art  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parent.parent
 FEDMESH = str(ROOT / "fedmesh")
@@ -81,6 +81,154 @@ class ConfirmDown(ModalScreen[bool]):
     @on(Button.Pressed, "#no")
     def _no(self) -> None:
         self.dismiss(False)
+
+
+def _gradient(lines: list[str], top: str, bottom: str) -> Text:
+    """Colour block letters with a vertical gradient (top -> bottom)."""
+    t0 = [int(top[i:i + 2], 16) for i in (1, 3, 5)]
+    t1 = [int(bottom[i:i + 2], 16) for i in (1, 3, 5)]
+    out = Text()
+    for n, line in enumerate(lines):
+        f = n / max(1, len(lines) - 1)
+        c = "#" + "".join(f"{round(a + (b - a) * f):02x}" for a, b in zip(t0, t1))
+        out.append(line, style=f"bold {c}")
+        if n < len(lines) - 1:
+            out.append("\n")
+    return out
+
+
+# Brand colours: AWS orange, Istio blue, Kiali cyan.
+WORDMARK_STYLE = {"EKS": ("#FFB347", "#ED7100"), "ISTIO": ("#8FA9E0", "#466BB0"), "KIALI": ("#9FE3FF", "#0093DD")}
+
+
+class Banner(Static):
+    """EKS × ISTIO + KIALI in ANSI Shadow letters, like the EKS Workshop banner."""
+
+    def on_mount(self) -> None:
+        sep = ["   ", "   ", " × ", "   ", "   ", "   "]
+        plus = ["   ", "   ", " + ", "   ", "   ", "   "]
+        parts = [_gradient(art.WORDMARKS["EKS"], *WORDMARK_STYLE["EKS"]),
+                 Text("\n".join(sep), style="bold #888888"),
+                 _gradient(art.WORDMARKS["ISTIO"], *WORDMARK_STYLE["ISTIO"]),
+                 Text("\n".join(plus), style="bold #888888"),
+                 _gradient(art.WORDMARKS["KIALI"], *WORDMARK_STYLE["KIALI"])]
+        rows = [p.split("\n") for p in parts]
+        out = Text()
+        for i in range(6):
+            for r in rows:
+                out.append_text(r[i] if i < len(r) else Text(""))
+            if i < 5:
+                out.append("\n")
+        self.update(out)
+
+
+# Stack tiles: id, badge, brand colour, name.
+TILES = [
+    ("eks", "EKS", "#ED7100", "Amazon EKS"),
+    ("istiod", "IST", "#466BB0", "Istio istiod"),
+    ("ztunnel", "ZT", "#466BB0", "ztunnel L4 mTLS"),
+    ("waypoint", "ENV", "#AC6199", "Waypoint L7"),
+    ("eastwest", "E-W", "#466BB0", "East-west gateway"),
+    ("gwapi", "GW", "#326CE5", "Gateway API"),
+    ("kiali", "KIA", "#0093DD", "Kiali"),
+    ("prometheus", "PRM", "#E6522C", "Prometheus"),
+    ("app", "APP", "#326CE5", "Retail store app"),
+    ("ingress", "ELB", "#8C4FFF", "Ingress LB"),
+    ("rotator", "IAM", "#DD344C", "Token rotator"),
+    ("logs", "CW", "#E7157B", "Control plane logs"),
+]
+
+
+def _tag(images: list[str] | None, needle: str) -> str:
+    for img in images or []:
+        if needle in img:
+            return img.rsplit(":", 1)[-1].removesuffix("-distroless")
+    return ""
+
+
+def _ready(w: dict | None) -> bool | None:
+    if not w:
+        return None
+    return w.get("desired", 0) > 0 and w.get("ready", 0) >= w.get("desired", 0)
+
+
+def tile_state(tid: str, c: dict) -> tuple[bool | None, str]:
+    """(healthy?, short detail) of one stack component in one cluster."""
+    st, eks, ing = c.get("stack") or {}, c.get("eks") or {}, c.get("ingress") or {}
+    nodes = c.get("nodes") or {}
+    if tid == "eks":
+        ok = eks.get("status") == "ACTIVE" and nodes.get("total", 0) > 0 and nodes.get("ready") == nodes.get("total")
+        return ok, f"{eks.get('version', '-')} · {nodes.get('ready', 0)}/{nodes.get('total', 0)} nodes"
+    if tid == "istiod":
+        return _ready(st.get("istiod")), f"{st.get('istio_version') or '-'} ambient"
+    if tid == "ztunnel":
+        z = st.get("ztunnel") or {}
+        return _ready(z), f"{z.get('ready', 0)}/{z.get('desired', 0)} nodes"
+    if tid == "waypoint":
+        return _ready(st.get("waypoint")), "Envoy demo-waypoint"
+    if tid == "eastwest":
+        peer = (c.get("peer") or {}).get("status")
+        return bool(c.get("eastwest_programmed")) and peer == "synced", f"HBONE {peer or '-'}"
+    if tid == "gwapi":
+        g = st.get("gateway_api")
+        return (g is not None and g.get("channel") == "experimental"), (f"{g['version']} {g['channel']}" if g else "absent")
+    if tid == "kiali":
+        k = st.get("kiali")
+        return _ready(k), _tag((k or {}).get("images"), "kiali") or "absent"
+    if tid == "prometheus":
+        p = st.get("prometheus")
+        return _ready(p), _tag((p or {}).get("images"), "prom/prometheus") or "absent"
+    if tid == "app":
+        a = st.get("app") or {}
+        return a.get("total", 0) > 0 and a.get("ready") == a.get("total"), f"{a.get('ready', 0)}/{a.get('total', 0)} workloads"
+    if tid == "ingress":
+        return (ing.get("http") == 200) if ing else None, (f"HTTP {ing.get('http')} · {ing.get('ms')} ms" if ing else "pending")
+    if tid == "rotator":
+        r = c.get("rotated_at")
+        return bool(r), (f"12 h · {r[11:16]}Z" if r else "never rotated")
+    if tid == "logs":
+        logs = eks.get("logs") or []
+        return {"audit", "authenticator"} <= set(logs), ", ".join(l.replace("authenticator", "authn") for l in logs) or "off"
+    return None, ""
+
+
+class StackTile(Static):
+    def __init__(self, tid: str, badge: str, color: str, name: str) -> None:
+        super().__init__(id=f"tile-{tid}", classes="tile")
+        self.tid, self.badge, self.color, self.label_text = tid, badge, color, name
+        self.paint([])
+
+    def paint(self, clusters: list[dict]) -> None:
+        pad = f"{self.badge:^5}"
+        b = f"bold #ffffff on {self.color}"
+        states = [(c.get("context", "?"), *tile_state(self.tid, c)) for c in clusters]
+        detail = states[0][2] if states else "…"
+        dots = Text()
+        for ctx, ok, _d in states:
+            dots.append("● ", style="green" if ok else ("grey50" if ok is None else "red"))
+            dots.append(f"{ctx}  ", style="dim")
+        if not states:
+            dots.append("waiting for status", style="dim")
+        out = Text.assemble((" " * 5, b), "  ", (self.label_text, "bold"), "\n",
+                                  (pad, b), "  ", (detail, "grey70"), "\n",
+                                  (" " * 5, b), "  ", dots)
+        out.no_wrap, out.overflow = True, "ellipsis"
+        self.update(out)
+
+
+class StackPanel(Grid):
+    """Every component of the running stack, with health per cluster."""
+
+    def compose(self) -> ComposeResult:
+        for t in TILES:
+            yield StackTile(*t)
+
+    def on_mount(self) -> None:
+        self.border_title = "Stack"
+
+    def show(self, clusters: list[dict]) -> None:
+        for tile in self.query(StackTile):
+            tile.paint(clusters)
 
 
 class RegionPanel(Static):
@@ -206,17 +354,20 @@ class FedmeshApp(App):
     TITLE = "fedmesh"
     CSS = """
     Screen { layout: vertical; }
-    #header { height: 10; padding: 0 1; background: $boost; }
-    .logo { width: auto; padding: 1 1 0 1; }
-    #title { width: 1fr; content-align: center middle; height: 100%; }
+    #header { height: 8; padding: 1 2 0 2; background: $boost; }
+    Banner { width: auto; }
+    #title { width: 1fr; content-align: center middle; height: 100%; padding: 0 2; }
+    StackPanel { grid-size: 3; grid-gutter: 1 2; grid-rows: 3; height: auto; border: round $accent;
+                 padding: 0 1; }
+    .tile { height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
+    #side { width: 60; }
     #body { height: 1fr; }
     #actions { width: 26; padding: 0 1; }
     #actions Button { width: 100%; height: 3; min-width: 10; }
     #actions .section { color: $accent; text-style: bold; margin: 1 0 0 0; }
     #actions .hint { color: $text-muted; margin-top: 1; }
     #main { width: 1fr; }
-    #regions { grid-size: 2; grid-gutter: 0 1; height: 15; }
-    RegionPanel { border: round $accent; padding: 0 1; height: 100%; }
+    RegionPanel { border: round $accent; padding: 0 1; height: auto; }
     FailoverPanel { border: round $warning; height: 12; padding: 0 1; }
     #fo-spark { height: 3; margin: 0 0; }
     #fo-table { margin-top: 1; }
@@ -242,17 +393,16 @@ class FedmeshApp(App):
     # --- layout -----------------------------------------------------------------
     def compose(self) -> ComposeResult:
         with Horizontal(id="header"):
-            yield Static(Text.from_markup(logos.EKS), classes="logo")
+            yield Banner()
             yield Static(
                 Text.from_markup(
-                    "[b]Cross-Region failover with a federated Istio ambient mesh on Amazon EKS[/]\n\n"
-                    "[dim]us-east-1 ⇄ sa-east-1 · Istio 1.31 ambient multi-primary · HBONE east-west · "
-                    "12 h rotated remote secrets[/]",
+                    "[b]Cross-Region failover with a federated\nIstio ambient mesh on Amazon EKS[/]\n\n"
+                    "[#FFB347]us-east-1[/] <-> [#8FA9E0]sa-east-1[/]\n"
+                    "[dim]multi-primary · HBONE east-west · 12 h rotated tokens[/]",
                     justify="center",
                 ),
                 id="title",
             )
-            yield Static(Text.from_markup(logos.ISTIO), classes="logo")
         with Horizontal(id="body"):
             with Vertical(id="actions"):
                 yield Label("BUILD", classes="section")
@@ -268,11 +418,12 @@ class FedmeshApp(App):
                     yield btn
                 yield Label("Hover for details.\nKiali: ./fedmesh kiali", classes="hint")
             with Vertical(id="main"):
-                with Grid(id="regions"):
-                    yield RegionPanel("us-east-1", id="region-A")
-                    yield RegionPanel("sa-east-1", id="region-B")
+                yield StackPanel()
                 yield FailoverPanel()
                 yield RichLog(id="log", markup=False, highlight=False, wrap=True)
+            with Vertical(id="side"):
+                yield RegionPanel("us-east-1", id="region-A")
+                yield RegionPanel("sa-east-1", id="region-B")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -368,6 +519,7 @@ class FedmeshApp(App):
             return
         for c in data.get("clusters", []):
             self.query_one(f"#region-{c['side']}", RegionPanel).show(c)
+        self.query_one(StackPanel).show(data.get("clusters", []))
         self.sub_title = f"status {data.get('generated_at', '')}"
 
 

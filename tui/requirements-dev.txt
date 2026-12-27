@@ -1,1 +1,1 @@
-pillow==13.0.0  # only for tui/render_logos.py
+pyfiglet==1.0.4  # only for tui/render_art.py

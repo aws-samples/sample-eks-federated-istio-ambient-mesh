@@ -7,11 +7,11 @@ KC_TIMEOUT="--request-timeout=10s"
 # so `status` also works on a half-built lab.
 status_one() {
   side_vars "$1"
-  local nodes ready ep istiod remote ew catalog host code ms rotated
+  local nodes ready ep istiod remote ew catalog host code ms rotated work gwapi
   nodes=$(kubectl --context "$CTX" $KC_TIMEOUT get nodes -o json 2>/dev/null || echo '{"items":[]}')
   ready=$(jq '[.items[] | select(any(.status.conditions[]; .type=="Ready" and .status=="True"))] | length' <<<"$nodes")
   ep=$(aws eks describe-cluster --name "$NAME" --region "$REGION" \
-        --query 'cluster.{status:status,version:version,public:resourcesVpcConfig.endpointPublicAccess,private:resourcesVpcConfig.endpointPrivateAccess,cidrs:resourcesVpcConfig.publicAccessCidrs}' \
+        --query 'cluster.{status:status,version:version,public:resourcesVpcConfig.endpointPublicAccess,private:resourcesVpcConfig.endpointPrivateAccess,cidrs:resourcesVpcConfig.publicAccessCidrs,logs:logging.clusterLogging[?enabled].types|[]}' \
         --output json 2>/dev/null || echo null)
   istiod=$(kubectl --context "$CTX" $KC_TIMEOUT -n istio-system get deploy istiod \
         -o jsonpath='{.status.readyReplicas}/{.spec.replicas}' 2>/dev/null || true)
@@ -23,6 +23,14 @@ status_one() {
         -o jsonpath='{.status.readyReplicas}/{.spec.replicas}' 2>/dev/null || true)
   rotated=$(kubectl --context "$CTX" $KC_TIMEOUT -n istio-system get secret "istio-remote-secret-$PEER_NAME" \
         -o jsonpath='{.metadata.annotations.fedmesh/rotated-at}' 2>/dev/null || true)
+  # Every workload of the stack in one call: name -> {ready, desired, image}.
+  work=$(kubectl --context "$CTX" $KC_TIMEOUT get deploy,daemonset,statefulset -n istio-system -o json 2>/dev/null |
+    jq -c '[.items[] | {key:.metadata.name, value:{ready:(.status.readyReplicas // .status.numberReady // 0),
+            desired:(.spec.replicas // .status.desiredNumberScheduled // 0), images:[.spec.template.spec.containers[].image]}}]
+           | from_entries' 2>/dev/null || echo '{}')
+  local demo; demo=$(kubectl --context "$CTX" $KC_TIMEOUT get deploy,statefulset -n demo -o json 2>/dev/null |
+    jq -c '[.items[] | {name:.metadata.name, ready:(.status.readyReplicas // 0), desired:(.spec.replicas // 0)}]' 2>/dev/null || echo '[]')
+  gwapi=$(kubectl --context "$CTX" $KC_TIMEOUT get crd gateways.gateway.networking.k8s.io -o jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version} {.metadata.annotations.gateway\.networking\.k8s\.io/channel}' 2>/dev/null || true)
   host=$(ingress_host "$CTX" || true)
   code="" ms=""
   if [[ -n "$host" ]]; then
@@ -33,6 +41,7 @@ status_one() {
     --argjson nodes_ready "${ready:-0}" --argjson nodes_total "$(jq '.items|length' <<<"$nodes")" \
     --argjson eks "$ep" --arg istiod "$istiod" --arg remote "$remote" --arg ew "$ew" \
     --arg catalog "$catalog" --arg rotated "$rotated" --arg host "$host" --arg code "$code" --arg ms "$ms" \
+    --argjson work "$work" --argjson demo "$demo" --arg gwapi "$gwapi" \
     '{side:$side, name:$name, region:$region, context:$ctx,
       nodes:{ready:$nodes_ready, total:$nodes_total}, eks:$eks,
       istiod:($istiod|select(.!="") // null),
@@ -40,7 +49,15 @@ status_one() {
       eastwest_programmed:($ew=="True"),
       catalog:($catalog|select(.!="") // null),
       rotated_at:($rotated|select(.!="") // null),
-      ingress:(if $host=="" then null else {url:("http://"+$host), http:($code|tonumber? // 0), ms:($ms|tonumber? // null)} end)}'
+      ingress:(if $host=="" then null else {url:("http://"+$host), http:($code|tonumber? // 0), ms:($ms|tonumber? // null)} end),
+      stack:{
+        istio_version:(($work.istiod.images[0] // "") | split(":") | .[1] // "" | sub("-distroless$"; "") | select(.!="") // null),
+        istiod:$work.istiod, ztunnel:$work.ztunnel, eastwest:$work["istio-eastwestgateway"],
+        kiali:$work.kiali, prometheus:$work.prometheus,
+        waypoint:([$demo[] | select(.name=="demo-waypoint")][0] // null),
+        app:{ready:([$demo[] | select(.name!="demo-waypoint") | select(.ready>=.desired and .desired>0)] | length),
+             total:([$demo[] | select(.name!="demo-waypoint")] | length)},
+        gateway_api:(if $gwapi=="" or $gwapi==" " then null else {version:($gwapi|split(" ")[0]), channel:($gwapi|split(" ")[1])} end)}}'
 }
 
 cmd_status() {

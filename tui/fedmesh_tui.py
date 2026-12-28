@@ -37,6 +37,19 @@ SPARK_CAP_MS = 400  # cap spikes so the local (~5 ms) vs remote (~120 ms) step s
 PROBE = re.compile(r"^FM probe t=(\d+) phase=(\w+) code=(\d+) ms=(\d+)")
 EVENT = re.compile(r"^FM event phase=(\w+)")
 SUMMARY = re.compile(r"^FM summary (.*)")
+# FEDMESH_MASK=1 (screenshots): hide load balancer hostnames and IPv4 addresses.
+MASK = os.environ.get("FEDMESH_MASK") == "1"
+_ELB = re.compile(r"[a-z0-9]{20,}-\d+\.([a-z]{2}-[a-z]+-\d)\.elb\.amazonaws\.com")
+_IP = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_DOC_IPS = iter(f"198.51.100.{n}" for n in range(1, 255))
+
+
+def mask(text: str) -> str:
+    if not MASK:
+        return text
+    text = _ELB.sub(lambda m: f"k8s-demo-ingress-0123456789.{m[1]}.elb.amazonaws.com", text)
+    seen: dict[str, str] = {}
+    return _IP.sub(lambda m: seen.setdefault(m[0], next(_DOC_IPS)), text)
 
 ACTIONS = [
     # id, label, args, help
@@ -569,7 +582,7 @@ class FedmeshApp(App):
             if m := SUMMARY.match(line):
                 log.write(Text(f"summary  {m[1]}", style="bold"))
                 continue
-            log.write(Text.from_ansi(line))
+            log.write(Text.from_ansi(mask(line)))
         rc = await self.proc.wait()
         self.proc = None
         self._sync_buttons()
@@ -594,7 +607,7 @@ class FedmeshApp(App):
         )
         out, err = await proc.communicate()
         try:
-            data = json.loads(out)
+            data = json.loads(mask(out.decode(errors="replace")))
         except json.JSONDecodeError:
             self.sub_title = "status unavailable"
             self.query_one("#log", RichLog).write(Text(err.decode(errors="replace").strip() or "status failed", style="red"))

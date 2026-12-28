@@ -1,1 +1,2 @@
 pyfiglet==1.0.4  # only for tui/render_art.py
+pillow==13.0.0  # only for tui/render_icons.py

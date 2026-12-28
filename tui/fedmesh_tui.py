@@ -25,9 +25,10 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Input, Label, RichLog, Sparkline, Static
 
 try:
-    from . import art  # type: ignore[no-redef]
+    from . import art, icons  # type: ignore[no-redef]
 except ImportError:  # run as a script
     import art  # type: ignore[no-redef]
+    import icons  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parent.parent
 FEDMESH = str(ROOT / "fedmesh")
@@ -101,6 +102,20 @@ def _gradient(lines: list[str], top: str, bottom: str) -> Text:
 WORDMARK_STYLE = {"EKS": ("#FFB347", "#ED7100"), "ISTIO": ("#8FA9E0", "#466BB0"), "KIALI": ("#9FE3FF", "#0093DD")}
 
 
+class Wordmark(Static):
+    def __init__(self, word: str) -> None:
+        super().__init__(_gradient(art.WORDMARKS[word], *WORDMARK_STYLE[word]), classes="wordmark")
+
+
+class LogoBanner(Horizontal):
+    """Official EKS, Istio and Kiali logos next to their ANSI Shadow wordmarks."""
+
+    def compose(self) -> ComposeResult:
+        for name, word in (("eks", "EKS"), ("istio", "ISTIO"), ("kiali", "KIALI")):
+            yield icons.logo(name, classes="hlogo")
+            yield Wordmark(word)
+
+
 class Banner(Static):
     """EKS × ISTIO + KIALI in ANSI Shadow letters, like the EKS Workshop banner."""
 
@@ -123,19 +138,20 @@ class Banner(Static):
 
 
 # Stack tiles: id, badge, brand colour, name.
+# Stack tiles: id, badge, brand colour, name, logo (tui/assets/<logo>.png).
 TILES = [
-    ("eks", "EKS", "#ED7100", "Amazon EKS"),
-    ("istiod", "IST", "#466BB0", "Istio istiod"),
-    ("ztunnel", "ZT", "#466BB0", "ztunnel L4 mTLS"),
-    ("waypoint", "ENV", "#AC6199", "Waypoint L7"),
-    ("eastwest", "E-W", "#466BB0", "East-west gateway"),
-    ("gwapi", "GW", "#326CE5", "Gateway API"),
-    ("kiali", "KIA", "#0093DD", "Kiali"),
-    ("prometheus", "PRM", "#E6522C", "Prometheus"),
-    ("app", "APP", "#326CE5", "Retail store app"),
-    ("ingress", "ELB", "#8C4FFF", "Ingress LB"),
-    ("rotator", "IAM", "#DD344C", "Token rotator"),
-    ("logs", "CW", "#E7157B", "Control plane logs"),
+    ("eks", "EKS", "#ED7100", "Amazon EKS", "eks"),
+    ("istiod", "IST", "#466BB0", "Istio istiod", "istio"),
+    ("ztunnel", "ZT", "#466BB0", "ztunnel L4 mTLS", "istio"),
+    ("waypoint", "ENV", "#AC6199", "Waypoint L7", "envoy"),
+    ("eastwest", "E-W", "#466BB0", "East-west gateway", "istio"),
+    ("gwapi", "GW", "#326CE5", "Gateway API", "kubernetes"),
+    ("kiali", "KIA", "#0093DD", "Kiali", "kiali"),
+    ("prometheus", "PRM", "#E6522C", "Prometheus", "prometheus"),
+    ("app", "APP", "#326CE5", "Retail store app", "kubernetes"),
+    ("ingress", "ELB", "#8C4FFF", "Ingress LB", "elb"),
+    ("rotator", "IAM", "#DD344C", "Token rotator", "iam"),
+    ("logs", "CW", "#E7157B", "Control plane logs", "cloudwatch"),
 ]
 
 
@@ -192,15 +208,27 @@ def tile_state(tid: str, c: dict) -> tuple[bool | None, str]:
     return None, ""
 
 
-class StackTile(Static):
-    def __init__(self, tid: str, badge: str, color: str, name: str) -> None:
+class StackTile(Horizontal):
+    """Logo (or a brand-coloured badge) plus name, detail and one dot per cluster."""
+
+    def __init__(self, tid: str, badge: str, color: str, name: str, logo: str) -> None:
         super().__init__(id=f"tile-{tid}", classes="tile")
-        self.tid, self.badge, self.color, self.label_text = tid, badge, color, name
+        self.tid, self.badge, self.color, self.label_text, self.logo = tid, badge, color, name, logo
+        self.body = Static(classes="tile-body")
+
+    def compose(self) -> ComposeResult:
+        img = icons.logo(self.logo, classes="tile-logo")
+        yield img if img is not None else Static(self._badge(), classes="tile-badge")
+        yield self.body
+
+    def on_mount(self) -> None:
         self.paint([])
 
-    def paint(self, clusters: list[dict]) -> None:
-        pad = f"{self.badge:^5}"
+    def _badge(self) -> Text:
         b = f"bold #ffffff on {self.color}"
+        return Text.assemble((" " * 5, b), "\n", (f"{self.badge:^5}", b), "\n", (" " * 5, b))
+
+    def paint(self, clusters: list[dict]) -> None:
         states = [(c.get("context", "?"), *tile_state(self.tid, c)) for c in clusters]
         detail = states[0][2] if states else "…"
         dots = Text()
@@ -209,11 +237,9 @@ class StackTile(Static):
             dots.append(f"{ctx}  ", style="dim")
         if not states:
             dots.append("waiting for status", style="dim")
-        out = Text.assemble((" " * 5, b), "  ", (self.label_text, "bold"), "\n",
-                                  (pad, b), "  ", (detail, "grey70"), "\n",
-                                  (" " * 5, b), "  ", dots)
+        out = Text.assemble((self.label_text, "bold"), "\n", (detail, "grey70"), "\n", dots)
         out.no_wrap, out.overflow = True, "ellipsis"
-        self.update(out)
+        self.body.update(out)
 
 
 class StackPanel(Grid):
@@ -359,7 +385,12 @@ class FedmeshApp(App):
     #title { width: 1fr; content-align: center middle; height: 100%; padding: 0 2; }
     StackPanel { grid-size: 3; grid-gutter: 1 2; grid-rows: 3; height: auto; border: round $accent;
                  padding: 0 1; }
-    .tile { height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
+    .tile { height: 3; }
+    .tile-badge, .tile-logo { width: 6; height: 3; margin-right: 2; }
+    .tile-body { width: 1fr; height: 3; text-wrap: nowrap; text-overflow: ellipsis; }
+    .hlogo { width: 12; height: 6; margin-right: 1; }
+    .wordmark { width: auto; margin-right: 3; }
+    LogoBanner { width: auto; height: 6; }
     #side { width: 60; }
     #body { height: 1fr; }
     #actions { width: 26; padding: 0 1; }
@@ -389,16 +420,17 @@ class FedmeshApp(App):
     def __init__(self) -> None:
         super().__init__()
         self.proc: asyncio.subprocess.Process | None = None
+        self.clusters: list[dict] | None = None  # last `status --json`, None until loaded
 
     # --- layout -----------------------------------------------------------------
     def compose(self) -> ComposeResult:
         with Horizontal(id="header"):
-            yield Banner()
+            yield LogoBanner() if icons.GRAPHICS else Banner()
             yield Static(
                 Text.from_markup(
-                    "[b]Cross-Region failover with a federated\nIstio ambient mesh on Amazon EKS[/]\n\n"
+                    "[b]Cross-Region failover[/]\n[b]federated Istio ambient[/]\n\n"
                     "[#FFB347]us-east-1[/] <-> [#8FA9E0]sa-east-1[/]\n"
-                    "[dim]multi-primary · HBONE east-west · 12 h rotated tokens[/]",
+                    "[dim]HBONE east-west · 12 h tokens[/]",
                     justify="center",
                 ),
                 id="title",
@@ -412,8 +444,7 @@ class FedmeshApp(App):
                         yield Button("Refresh status", id="btn-status", variant="primary", tooltip="./fedmesh status")
                     if aid == "down":
                         yield Label("CLEAN UP", classes="section")
-                    text = f"{n}  {label}" if n <= 4 else label
-                    btn = Button(text, id=f"btn-{aid}", variant="error" if aid == "down" else
+                    btn = Button(self._label(aid), id=f"btn-{aid}", variant="error" if aid == "down" else
                                  ("warning" if aid == "failover" else "default"), tooltip=hint)
                     yield btn
                 yield Label("Hover for details.\nKiali: ./fedmesh kiali", classes="hint")
@@ -440,9 +471,58 @@ class FedmeshApp(App):
         elif bid.startswith("btn-"):
             self.action_run(bid[4:])
 
-    def action_run(self, aid: str) -> None:
+    # --- lab state: which steps are done or not possible yet ----------------------------
+    def _label(self, aid: str, done: bool = False) -> str:
+        n, label = next((n, lbl) for n, (i, lbl, _a, _h) in enumerate(ACTIONS, 1) if i == aid)
+        mark = "✓" if done else str(n)
+        return f"{mark}  {label}" if n <= 4 else label
+
+    def _state(self) -> dict[str, bool]:
+        cs = self.clusters or []
+        def every(fn) -> bool:
+            return len(cs) == 2 and all(fn(c) for c in cs)
+        def ready(c: dict, key: str) -> bool:
+            return bool(_ready((c.get("stack") or {}).get(key)))
+        clusters = every(lambda c: (c.get("eks") or {}).get("status") == "ACTIVE")
+        mesh = clusters and every(lambda c: ready(c, "istiod") and ready(c, "ztunnel")
+                                  and (c.get("peer") or {}).get("status") == "synced" and c.get("eastwest_programmed"))
+        app = mesh and every(lambda c: tile_state("app", c)[0])
+        exists = any((c.get("eks") or {}).get("status") for c in cs)
+        return {"clusters": clusters, "mesh": mesh, "app": app, "exists": exists}
+
+    def _blocked(self, aid: str) -> str | None:
+        """Why a step can't run now (None = it can)."""
         if self.proc is not None:
-            self.notify("A command is already running (x stops it).", severity="warning")
+            return "a command is already running (x stops it)"
+        if aid == "preflight":
+            return None
+        if self.clusters is None:
+            return "waiting for status"
+        st = self._state()
+        return {
+            "up": "both clusters are already ACTIVE" if st["clusters"] else None,
+            "mesh": ("the mesh is already built" if st["mesh"] else
+                     None if st["clusters"] else "create the clusters first"),
+            "app": ("the app is already deployed" if st["app"] else
+                    None if st["mesh"] else "build the mesh first"),
+            "failover": None if st["app"] else "deploy the app first",
+            "down": None if st["exists"] else "no cluster to delete",
+        }.get(aid)
+
+    def _sync_buttons(self) -> None:
+        st = self._state() if self.clusters is not None else {}
+        done = {"up": st.get("clusters"), "mesh": st.get("mesh"), "app": st.get("app")}
+        for aid, _l, args, hint in ACTIONS:
+            btn = self.query_one(f"#btn-{aid}", Button)
+            why = self._blocked(aid)
+            btn.disabled = why is not None
+            btn.label = self._label(aid, bool(done.get(aid)))
+            btn.tooltip = f"{hint}\n({why}; run ./fedmesh {args[0]} in a shell to force)" if why else hint
+        self.query_one("#btn-status", Button).disabled = self.proc is not None
+
+    def action_run(self, aid: str) -> None:
+        if why := self._blocked(aid):
+            self.notify(f"Skipped: {why}.", severity="warning")
             return
         args = next(a for i, _l, a, _h in ACTIONS if i == aid)
         if aid == "down":
@@ -476,6 +556,7 @@ class FedmeshApp(App):
             FEDMESH, *args, cwd=ROOT, env=env, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
         )
+        self._sync_buttons()
         assert self.proc.stdout
         async for raw in self.proc.stdout:
             line = raw.decode(errors="replace").rstrip("\n")
@@ -491,6 +572,7 @@ class FedmeshApp(App):
             log.write(Text.from_ansi(line))
         rc = await self.proc.wait()
         self.proc = None
+        self._sync_buttons()
         stopped = rc in (130, -signal.SIGINT)
         if args[0] == "failover" and panel.phase not in ("done", "idle"):
             panel.event("stopped" if stopped else "failed")
@@ -520,6 +602,8 @@ class FedmeshApp(App):
         for c in data.get("clusters", []):
             self.query_one(f"#region-{c['side']}", RegionPanel).show(c)
         self.query_one(StackPanel).show(data.get("clusters", []))
+        self.clusters = data.get("clusters", [])
+        self._sync_buttons()
         self.sub_title = f"status {data.get('generated_at', '')}"
 
 

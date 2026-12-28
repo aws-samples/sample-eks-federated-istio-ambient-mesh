@@ -46,9 +46,6 @@ and a health dot per cluster.
 
 ![Architecture: two EKS clusters federated through HBONE east-west gateways](docs/architecture.png)
 
-Open [`docs/architecture.html`](docs/architecture.html) in a browser for the
-interactive version with a step-by-step walkthrough.
-
 | Path | What happens |
 |---|---|
 | **Request** | The ingress load balancer sends traffic to `ui`. `ui` calls `catalog` through the ambient waypoint `demo-waypoint`. |
@@ -320,13 +317,14 @@ tui/                    Textual UI (fedmesh_tui.py), banner art (art.py), logos 
 clusters/               eksctl cluster configs
 manifests/              Istio operator configs, app namespace, ingress Gateway
 loadtest/               k6 script for Distributed Load Testing on AWS, chart helper
-docs/                   architecture diagram (PNG + interactive HTML), TUI screenshot
+docs/                   architecture diagram (PNG and its JSON source), TUI screenshots
 ```
 
 ## Third-party software and trademarks
 
-This repository contains only scripts, manifests and the TUI. At run time it
-downloads or deploys:
+This repository contains scripts, manifests, the TUI, its logo images
+(credited below) and diagram images; it bundles no third-party code. At run time
+it downloads or deploys:
 
 | Component | License | How it is used |
 |---|---|---|

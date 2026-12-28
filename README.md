@@ -132,6 +132,8 @@ Settings (environment variables):
 | `INGRESS_ALLOWED_CIDRS` | your public IP `/32` | `app`: who may reach the storefront |
 | `CL_A_NAME`, `CL_A_REGION`, `CL_B_NAME`, `CL_B_REGION` | `dlt-mesh-use1`, `us-east-1`, `dlt-mesh-sae1`, `sa-east-1` | all. If you change them, change `clusters/*.yaml` too. |
 | `LOCAL_MS` | `40` | `failover`: a response faster than this came from the local Region |
+| `FEDMESH_ICONS` | `auto` | `tui`: `auto` shows logos when the terminal supports Sixel or Kitty graphics (iTerm2, kitty, WezTerm, VS Code, Windows Terminal 1.22+), otherwise text badges; `on` / `off` force it |
+| `FEDMESH_MASK` | unset | `tui`: `1` replaces load balancer hostnames and IP addresses with examples, for screenshots |
 
 ## Failover drill
 
@@ -314,7 +316,7 @@ lib/clusters.sh         preflight, up, restrict, down
 lib/mesh.sh             CA, Istio install, federation, token rotation
 lib/app.sh              observability, retail store app, ingress, endpoints
 lib/ops.sh              status, failover drill, probe
-tui/                    Textual UI (fedmesh_tui.py) and banner art (art.py)
+tui/                    Textual UI (fedmesh_tui.py), banner art (art.py), logos (assets/)
 clusters/               eksctl cluster configs
 manifests/              Istio operator configs, app namespace, ingress Gateway
 loadtest/               k6 script for Distributed Load Testing on AWS, chart helper
@@ -335,15 +337,25 @@ downloads or deploys:
 | [alpine/k8s](https://github.com/alpine-docker/k8s) image | MIT | Rotator CronJob, pinned by digest |
 | [Textual](https://github.com/Textualize/textual) | MIT | TUI (`tui/requirements.txt`) |
 | pandas, matplotlib (optional charts) | BSD-3-Clause, PSF-based | `loadtest/requirements.txt` |
+| [textual-image](https://github.com/lnqs/textual-image) | LGPL-3.0-or-later | TUI logos (`tui/requirements.txt`), installed unmodified from PyPI into `tui/.venv`, not redistributed |
 | [pyfiglet](https://github.com/pwaller/pyfiglet) (only to regenerate the banner) | MIT | `tui/requirements-dev.txt` |
+| Pillow (only to regenerate the logos) | MIT-CMU | `tui/requirements-dev.txt` |
 
 The TUI banner spells EKS, ISTIO and KIALI in the FIGlet "ANSI Shadow" font
 (`tui/render_art.py` writes `tui/art.py`), the same style as the
-[EKS Workshop](https://github.com/aws-samples/eks-workshop-v2) banner. No logo
-images are included. Amazon Web Services, AWS and Amazon EKS are trademarks of
-Amazon.com, Inc. or its affiliates. Istio and Kiali are trademarks of The Linux
-Foundation and Red Hat, Inc. respectively. Their use here
-only identifies the technologies and does not imply endorsement.
+[EKS Workshop](https://github.com/aws-samples/eks-workshop-v2) banner.
+
+The logos in `tui/assets/` (sources in `tui/assets/src/`, rendered by
+`tui/render_icons.py`) come from the
+[AWS Architecture Icons](https://aws.amazon.com/architecture/icons/) (Amazon EKS,
+Elastic Load Balancing, IAM, CloudWatch), the
+[CNCF artwork repository](https://github.com/cncf/artwork) (Istio, Kubernetes,
+Prometheus, Envoy) and the [Kiali project](https://github.com/kiali/kiali). They
+are shown unmodified, only resized, to identify each component. Amazon Web
+Services, AWS, Amazon EKS and the AWS service icons are trademarks of
+Amazon.com, Inc. or its affiliates. Istio, Kubernetes, Prometheus and Envoy are
+trademarks of The Linux Foundation; Kiali is a trademark of Red Hat, Inc. Their
+use here only identifies the technologies and does not imply endorsement.
 
 ## Security
 
